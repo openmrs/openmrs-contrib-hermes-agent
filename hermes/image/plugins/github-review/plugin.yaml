@@ -1,0 +1,9 @@
+name: github-review
+version: "2.0"
+description: Queues a Kanban task for each pull request commit GitHub's webhook reports, and posts one COMMENT review for each task.
+kind: standalone
+provides_tools:
+  - post_pr_review
+provides_hooks:
+  - pre_gateway_dispatch
+  - pre_tool_call

@@ -188,7 +188,9 @@ def remove_user_files() -> None:
 def reset() -> None:
     kill_user_processes()
     remove_user_files()
-    for path in (HOME, WORK / "tmp"):
+    # /work/kanban holds one directory per Kanban task, which the agent creates at the task's first
+    # terminal or file tool call.
+    for path in (HOME, WORK / "tmp", WORK / "kanban"):
         if not path.is_dir():
             path.mkdir(mode=0o700)
             os.chown(path, UID, GID)

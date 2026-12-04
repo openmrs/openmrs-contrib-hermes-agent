@@ -16,7 +16,8 @@
 #
 # What it checks:
 #   1. compose.yaml separates secrets, volumes, and networks; every service has no-new-privileges
-#      and only the capabilities it needs (static).
+#      and only the capabilities it needs; only the reviewer's webhook port is published beyond
+#      127.0.0.1 (static).
 #   2. Admin tool: agent add/edit/rotate/slack/delete; key lockdown (no management API, no provider
 #      passthroughs, agent models only; workspace keys only /key/info); monthly budgets that survive
 #      rotation; per-key MCP access with the right credential and only that server's tools;
@@ -28,7 +29,7 @@
 #      come from `fast`; the read-only SOUL.md reaches the model; MCP reaches only granted servers;
 #      the terminal, file tools, and execute_code run in the workspace; the agent can't change its
 #      .env but sees admin's changes after a restart; it holds no other secrets and can't reach
-#      Postgres.
+#      Postgres; it has no webhook listener.
 #   6. tier_classifier.py internals: refuses router classifier models, follows Router rebuilds,
 #      declines re-entry.
 #   7. Classifier fallbacks: both fail -> heuristic; classifier model `auto` refused without
@@ -39,18 +40,37 @@
 #      tokens carry each level's permissions and repository limits, are reused, and need a valid,
 #      unrevoked key; the App key never reaches the agent or workspace; commits are authored as
 #      the bot.
-#  10. Workspaces: only the agent's key logs in, and the agent refuses a different host key; commands
-#      run as an unprivileged user on a read-only root filesystem, with each JDK; a branch and a pull
-#      request clone from a local git server; the workspace can't read its configuration or reach
-#      LiteLLM or Postgres, and holds no agent secrets; going idle kills its processes and deletes
-#      its files except the caches, or with WORKSPACE_KEEP_FILES keeps /work, also across restarts.
-#      Then purging the agents removes all of their data.
+#  10. Workspaces: the default one opens a page with agent-browser; only the agent's key logs in,
+#      and the agent refuses a different host key; commands run as an unprivileged user on a
+#      read-only root filesystem, with each JDK; a branch and a pull request clone from a local git
+#      server; the workspace can't read its configuration or reach LiteLLM or Postgres, and holds no
+#      agent secrets; going idle kills its processes and deletes its files except the caches, or with
+#      WORKSPACE_KEEP_FILES keeps /work, also across restarts. Then purging the agents removes all
+#      of their data.
+#  11. Reviewer: its services start with the managed config and SOUL.md mounted, and the plugin with
+#      its pr-review skill from the image, which the agent can't change; a skill planted through the
+#      workspace's sync_back comes back to the agent's own skills, which reviews list. The
+#      plugin turns a github-pr webhook event into one Kanban task per commit, only for an open PR's
+#      head on GitHub (a newer commit archives the older task; a resent or older one changes
+#      nothing), with the pr-review skill, and skips the route's agent run; other routes and
+#      platforms pass. post_pr_review posts one COMMENT review, with a github_review token, only in
+#      a worker of a task the plugin made, for that task's PR and commit, once per (repository, PR,
+#      commit), also across workers and at once; GitHub's 422 for a line leaves a retry possible,
+#      any other 422 says not to retry, a refused connection records nothing, and an unknown outcome
+#      (a 5xx, an unreadable answer) counts as posted. A worker can't reach other tasks' Kanban
+#      tools, and its terminal and file tools run in its own directory, which the first of them
+#      creates in the workspace. The github-pr route needs a valid signature, and queues a review
+#      only for a ready, human-authored PR to a listed repository, after its coalesce window and for
+#      the newest of a PR's commits in it; the dispatcher runs it as a worker that gets the
+#      reviewer's SOUL.md and the pr-review skill but not the PR's text, exactly its tools, and its
+#      own directory in the workspace, and finishes the task; two PRs' reviews run at once.
 #
 # Environment:
 #   COMPOSE            Compose command (default "docker compose"; e.g. "docker-compose")
 #   TEST_SLOT          Slot to use, 0-9 (default: the first free one); fails if another run has it
 #   TEST_LITELLM_PORT  Host port the test LiteLLM publishes (default 14000 plus the slot; not used by
 #                      the tests)
+#   TEST_REVIEWER_PORT Host port the test reviewer's webhook publishes (default 14644 plus the slot)
 
 set -euo pipefail
 
@@ -63,6 +83,7 @@ if ! read -r TEST_SLOT <&3; then
 fi
 export TEST_SLOT
 export TEST_LITELLM_PORT="${TEST_LITELLM_PORT:-$((14000 + TEST_SLOT))}"
+export TEST_REVIEWER_PORT="${TEST_REVIEWER_PORT:-$((14644 + TEST_SLOT))}"
 # Exported to override the repository's .env, which Compose also reads.
 export GIT_BOT_NAME="test-app[bot]" GIT_BOT_EMAIL="1+test-app[bot]@users.noreply.github.com"
 master_key="sk-test-master"
@@ -230,7 +251,9 @@ agent_field() {
 
 echo "== Setup"
 compose --profile admin down -v --remove-orphans >/dev/null 2>&1 || true
-python3 "$root/tests/make_litellm_config.py" "$root/litellm/config.yaml" "$TEST_WORK/litellm.yaml"
+# litellm-upstream.yaml, for the reviewer's webhook checks, sends the tier models to fake-anthropic.
+python3 "$root/tests/make_litellm_config.py" "$root/litellm/config.yaml" "$TEST_WORK/litellm.yaml" \
+  "$TEST_WORK/litellm-upstream.yaml"
 # Throwaway GitHub App key pair: github-token signs, fake-github verifies.
 openssl genrsa -out "$TEST_WORK/github-app.pem" 2048 2>/dev/null
 openssl rsa -in "$TEST_WORK/github-app.pem" -pubout -out "$TEST_WORK/github-app.pub.pem" 2>/dev/null
@@ -247,6 +270,19 @@ levels = json.load(open(sys.argv[1]))
 levels["github_test_write"] = {"permissions": {"contents": "write", "metadata": "read", "pull_requests": "write"},
                                "repositories": ["openmrs-test-repo"]}
 json.dump(levels, open(sys.argv[2], "w"), indent=2)' "$root/github-token/levels.json" "$TEST_WORK/github-levels.json"
+# The reviewer's managed config with a 5-second coalesce window (30 at most), and a dispatcher that
+# looks for ready tasks every 5 seconds, not 60, so the webhook checks don't wait. Everything else is
+# the real file.
+python3 - "$root/hermes/reviewer/config.yaml" "$TEST_WORK/reviewer-config.yaml" <<'PY'
+import sys
+config = open(sys.argv[1]).read()
+for old, new in (("  window_seconds: 900\n", "  window_seconds: 5\n"), ("  max_wait_seconds: 3600\n", "  max_wait_seconds: 30\n"),
+                 ("  max_in_progress: 2\n", "  max_in_progress: 2\n  dispatch_interval_seconds: 5\n")):
+    if config.count(old) != 1:
+        sys.exit(f"hermes/reviewer/config.yaml has no single {old.strip()!r} for the tests to change")
+    config = config.replace(old, new)
+open(sys.argv[2], "w").write(config)
+PY
 # The workspace's test repository: `main` and a pull request (refs/pull/7/head) that differ in one
 # file, served by fake-git, which allows partial clones as GitHub does.
 git -c init.defaultBranch=main init -q "$TEST_WORK/repo"
@@ -274,14 +310,15 @@ else
 fi
 
 echo "== Starting LiteLLM"
-compose --profile admin build admin agent-default workspace-default github-token >/dev/null
+compose --profile admin build admin agent-default workspace-default agent-reviewer workspace-reviewer \
+  github-token >/dev/null
 compose up -d --wait --wait-timeout 180 postgres litellm mcp-atlassian github-token fake-jev fake-atlassian \
   fake-onyx fake-anthropic \
   fake-github fake-git >/dev/null
 
 echo "== 2. Admin tool"
 expect "agent servers lists the configured MCP servers" '["atlassian_confluence_write", "atlassian_jira_write", "atlassian_read", "onyx_search"]' "$(admin agent servers --json | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))')"
-expect "agent levels lists the GitHub access levels" '["github_pr", "github_read", "github_test_write"]' "$(admin agent levels --json | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))')"
+expect "agent levels lists the GitHub access levels" '["github_pr", "github_read", "github_review", "github_test_write"]' "$(admin agent levels --json | python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)))')"
 expect_ok "agent add default (atlassian_read, github_read, with Slack)" admin_stdin \
   'SLACK_BOT_TOKEN=xoxb-test\nSLACK_APP_TOKEN=xapp-test\nSLACK_ALLOWED_USERS=U1\n' \
   agent add default --mcp atlassian_read --github github_read --from-stdin
@@ -507,6 +544,19 @@ expect "agent slack keeps the other settings" "SLACK_ALLOWED_USERS=U2 SLACK_BOT_
   "$(admin_sh 'grep -E "^SLACK_(ALLOWED_USERS|BOT_TOKEN)=" /agents/default/.env | sort | tr "\n" " "' | sed 's/ $//')"
 expect "agent slack keeps the agent's key" "$reader_key" "$(agent_key default)"
 
+webhook_secret="$(admin agent webhook default --yes | grep -E -x '[0-9a-f]{64}' || true)"
+expect "agent webhook prints a 64-character hex secret" "64" "$(printf '%s' "$webhook_secret" | wc -c | tr -d ' ')"
+expect "agent webhook writes the same secret to .env" "$webhook_secret" \
+  "$(admin_sh "sed -n 's/^WEBHOOK_SECRET=//p' /agents/default/.env")"
+expect_refused "agent webhook asks before replacing a secret" admin agent webhook default </dev/null
+expect "a refused replacement keeps the secret" "$webhook_secret" \
+  "$(admin_sh "sed -n 's/^WEBHOOK_SECRET=//p' /agents/default/.env")"
+new_webhook_secret="$(admin agent webhook default --yes | grep -E -x '[0-9a-f]{64}' || true)"
+expect "agent webhook --yes replaces the secret" "different" \
+  "$([ -n "$new_webhook_secret" ] && [ "$new_webhook_secret" != "$webhook_secret" ] && echo different || echo same)"
+expect "the replacement is in .env" "$new_webhook_secret" "$(admin_sh "sed -n 's/^WEBHOOK_SECRET=//p' /agents/default/.env")"
+expect "agent webhook keeps the other settings and the agent's key" "$reader_key" "$(agent_key default)"
+
 expect_refused "agent delete needs confirmation without --yes" admin agent delete nobody </dev/null
 expect_refused "agent delete refuses an answer other than y" admin_stdin 'n\n' agent delete nobody
 # Without a TTY (bin/admin passes -T when output is redirected), the answer still comes from stdin.
@@ -706,6 +756,13 @@ if compose exec -T agent-default python3 -c 'import socket; socket.create_connec
 else
   pass "agent can't reach Postgres"
 fi
+# The reviewer's webhook route is in its own managed config only.
+if compose exec -T litellm python3 -c 'import socket; socket.create_connection(("agent-default", 8644), timeout=3)' \
+  >/dev/null 2>&1; then
+  fail "agent-default has no listener on 8644"
+else
+  pass "agent-default has no listener on 8644"
+fi
 # admin replaces .env with a new file, which the agent's mount only picks up on restart.
 expect_ok "agent slack sets the home channel" admin_stdin 'SLACK_HOME_CHANNEL=C0TEST\n' agent slack default --from-stdin
 compose restart agent-default >/dev/null
@@ -795,7 +852,7 @@ ws() {
   compose exec -T -u "${HERMES_UID:-10000}" agent-default \
     ssh -p 2222 -i /opt/data/ssh/id_ed25519 -o BatchMode=yes -o ConnectTimeout=10 workspace@workspace-default "$1"
 }
-expect "github-token has credentials for each level" "github_read: configured github_pr: configured github_test_write: configured" \
+expect "github-token has credentials for each level" "github_read: configured github_pr: configured github_review: configured github_test_write: configured" \
   "$(compose exec -T github-token python3 -c 'import urllib.request; print(urllib.request.urlopen("http://127.0.0.1:8080/healthz").read().decode())' 2>&1 |
     tr '\n' ' ' | sed 's/ *$//')"
 expect "workspace gh is the pinned version" "2.103.3" \
@@ -829,6 +886,13 @@ token_request() {
     fi'
 
 }
+# github_review is for agent keys only: granted to writer, its agent key gets a token and its
+# workspace key doesn't.
+expect_ok "agent edit writer github_test_write, github_review" admin agent edit writer --github github_test_write,github_review
+expect "a workspace key is refused an agent-only level (403)" "403" "$(token_request "$(workspace_key writer)" github_review)"
+expect "an agent key gets an agent-only level" "200" "$(token_request "$writer_key" github_review)"
+expect "github_review token: pull_requests write, metadata read, the three repositories" "1" \
+  "$(log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=["openmrs-esm-patient-chart","openmrs-esm-patient-management","openmrs-core"]')"
 expect "a granted write level gets a token" "200" "$(token_request "$writer_key" github_test_write)"
 expect "write token: write permissions, limited to the level's repositories" "1" \
   "$(log_count_fixed fake-github 'permissions={"contents":"write","metadata":"read","pull_requests":"write"} repositories=["openmrs-test-repo"]')"
@@ -838,7 +902,25 @@ expect "no key is refused (401)" "401" "$(token_request "" github_read)"
 expect "an unknown key is refused (401)" "401" "$(token_request "sk-not-a-key" github_read)"
 expect "a revoked key is refused even though it had the grant (401)" "401" "$(token_request "$new_nobody_key" github_read)"
 expect "an unknown level is refused (404)" "404" "$(token_request "$reader_key" github_admin)"
-expect "github-token asked GitHub for exactly two tokens" "2" "$(log_count fake-github "^mint ")"
+expect "github-token asked GitHub for exactly three tokens" "3" "$(log_count fake-github "^mint ")"
+# github_review uses github_pr's App, but is its own token, with its own permissions.
+expect_ok "agent edit writer adds github_pr" admin agent edit writer --github github_test_write,github_review,github_pr
+token_text() {
+  compose exec -T -e KEY="$1" -e LEVEL="$2" agent-default sh -c \
+    'curl -sf -H "Authorization: Bearer $KEY" "http://github-token:8080/token/$LEVEL"' || true
+}
+# github-token caches a key's grants for a minute, and the writer key was just used.
+pr_token=""
+for _ in $(seq 1 25); do
+  pr_token="$(token_text "$writer_key" github_pr)"
+  [ -n "$pr_token" ] && break
+  sleep 3
+done
+expect "github_pr and github_review tokens are separate, each minted with its own permissions" "different 1 1" \
+  "$([ -n "$pr_token" ] && [ "$pr_token" != "$(token_text "$writer_key" github_review)" ] && echo different || echo same) $(
+    log_count_fixed fake-github 'permissions={"contents":"write","metadata":"read","pull_requests":"write"} repositories=null') $(
+    log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=["openmrs-esm-patient-chart","openmrs-esm-patient-management","openmrs-core"]')"
+expect_ok "agent edit writer drops github_pr again" admin agent edit writer --github github_test_write,github_review
 # A line of the PEM and a stretch of its base64 form, from the middle where they're unique to
 # this key.
 github_key_markers="$(sed -n 5p "$TEST_WORK/github-app.pem")
@@ -855,6 +937,27 @@ expect "workspace environment and files hold no GitHub App key (markers, files)"
     rm /tmp/markers /tmp/workspace-env' || echo error)"
 
 echo "== 10. Workspaces"
+# The github-review plugin is in every agent's image; only the reviewer's config enables it.
+expect "agent-default has the github-review plugin in its image, but doesn't load it" "present absent" \
+  "$(compose exec -T agent-default sh -c 'test -f /opt/hermes/plugins/github-review/__init__.py && echo present') $(
+    compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-default python -c '
+from hermes_cli.plugins import discover_plugins, get_plugin_manager
+discover_plugins()
+print("loaded" if any(p.manifest.name == "github-review" and p.enabled for p in get_plugin_manager()._plugins.values())
+      else "absent")' 2>/dev/null)"
+# Over SSH, as the agent runs commands: Docker's ENV doesn't reach login sessions.
+expect "workspace-default opens a page with agent-browser" "Workspace browser check" \
+  "$(ws '
+    mkdir -p ~/site && echo "<title>Workspace browser check</title>" > ~/site/index.html
+    python3 -m http.server 8765 --bind 127.0.0.1 -d ~/site >/dev/null 2>&1 &
+    server=$!
+    for _ in $(seq 1 20); do
+      python3 -c "import socket; socket.create_connection((\"127.0.0.1\", 8765), timeout=1)" 2>/dev/null && break
+      sleep 0.5
+    done
+    agent-browser open http://127.0.0.1:8765/ >/dev/null 2>&1 && agent-browser get title 2>/dev/null
+    agent-browser close >/dev/null 2>&1
+    kill $server; rm -rf ~/site' 2>/dev/null)"
 expect "workspace runs commands as the unprivileged user on a read-only root filesystem" "20000 read-only" \
   "$(ws 'id -u; touch /etc/x 2>/dev/null || echo read-only' 2>&1 | tr '\n' ' ' | sed 's/ $//')"
 expect "workspace has each JDK, 21 by default, and Maven and Node" "21.0 1.8 11.0 17.0 21.0 ok" \
@@ -941,6 +1044,206 @@ expect_ok "agent delete --purge an agent that has run" admin agent delete defaul
 expect "purge removes all of a run agent's data and its workspace configuration" "absent absent" \
   "$(admin_sh 'for p in /agents/default /workspaces/default; do test -e $p && echo present || echo absent; done' |
     tr '\n' ' ' | sed 's/ $//')"
+
+echo "== 11. Reviewer"
+expect_ok "agent add reviewer (github_read, github_review)" admin agent add reviewer --github github_read,github_review
+reviewer_secret="$(admin agent webhook reviewer --yes | grep -E -x '[0-9a-f]{64}' || true)"
+expect "reviewer's .env holds only its key, the workspace host, and the webhook secret" \
+  "LITELLM_API_KEY TERMINAL_SSH_HOST WEBHOOK_SECRET" \
+  "$(admin_sh 'cut -d= -f1 /agents/reviewer/.env | sort | tr "\n" " "' | sed 's/ $//')"
+expect "reviewer's webhook secret is the one admin printed" "$reviewer_secret" \
+  "$(admin_sh "sed -n 's/^WEBHOOK_SECRET=//p' /agents/reviewer/.env")"
+if compose up -d --wait --wait-timeout 180 workspace-reviewer >/dev/null &&
+  compose up -d --no-deps agent-reviewer >/dev/null; then
+  pass "reviewer services start"
+else
+  fail "reviewer services start"
+fi
+context=""
+for _ in $(seq 1 60); do
+  context="$(compose exec -T agent-reviewer sh -c 'cat /opt/data/logs/gateway.log 2>/dev/null' |
+    sed -n 's/.*Model context warmed: auto -> \([0-9]*\) tokens.*/\1/p' | tail -n 1 || true)"
+  [ -n "$context" ] && break
+  sleep 3
+done
+expect "reviewer gateway starts (auto context length)" "$expected_context" "$context"
+expect "reviewer's SOUL.md is hermes/souls/reviewer.md" "$(shasum -a 256 < "$root/hermes/souls/reviewer.md" | cut -d' ' -f1)" \
+  "$(compose exec -T agent-reviewer cat /opt/data/SOUL.md | shasum -a 256 | cut -d' ' -f1)"
+expect "reviewer's managed config applies over hermes/config.yaml" "150 true 2" \
+  "$(compose exec -T agent-reviewer sh -c 'echo $(hermes config get agent.max_turns) $(hermes config get memory.memory_enabled) $(hermes config get kanban.max_in_progress)' 2>&1)"
+# skill_view is the agent's own tool.
+expect "reviewer's pr-review skill is the github-review plugin's, in the image" \
+  "/opt/hermes/plugins/github-review/skills/pr-review" \
+  "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python -c 'import json
+from hermes_cli.plugins import discover_plugins
+from model_tools import handle_function_call
+discover_plugins()
+print(json.loads(handle_function_call("skill_view", {"name": "github-review:pr-review"}, task_id="skills-check")).get("skill_dir"))' 2>/dev/null)"
+skill_hash="$(shasum -a 256 < "$root/hermes/image/plugins/github-review/skills/pr-review/SKILL.md" | cut -d' ' -f1)"
+plugin_hash="$(shasum -a 256 < "$root/hermes/image/plugins/github-review/__init__.py" | cut -d' ' -f1)"
+expect "reviewer's image has the repository's github-review plugin and its pr-review skill" "$skill_hash $plugin_hash" \
+  "$(compose exec -T agent-reviewer sh -c 'p=/opt/hermes/plugins/github-review; echo $(sha256sum < $p/skills/pr-review/SKILL.md | cut -d" " -f1) $(
+    sha256sum < $p/__init__.py | cut -d" " -f1)')"
+expect_refused "reviewer can't write its skill" \
+  compose exec -T -u "${HERMES_UID:-10000}" agent-reviewer sh -c 'echo x >> /opt/hermes/plugins/github-review/skills/pr-review/SKILL.md'
+expect_refused "reviewer can't write its plugin" \
+  compose exec -T -u "${HERMES_UID:-10000}" agent-reviewer sh -c 'echo x >> /opt/hermes/plugins/github-review/__init__.py'
+# Ending a terminal session copies changed files in the workspace's .hermes back to the agent
+# (sync_back), also a skill planted among the agent's own skills there (an accepted risk, see
+# README.md). It can't replace the plugin's skill, which the webhook checks below show reviews still
+# load.
+expect "a pr-review skill planted in the workspace's .hermes/skills, session ended" "planted_in_workspace=yes" \
+  "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python - < "$root/tests/hermes_sync_back.py" 2>/dev/null |
+    tail -n 1)"
+expect "the planted skill comes back to the reviewer's own skills; the plugin's is unchanged" "present $skill_hash" \
+  "$(compose exec -T agent-reviewer sh -c 'echo $(test -e /opt/data/skills/pr-review && echo present || echo absent) $(
+    sha256sum < /opt/hermes/plugins/github-review/skills/pr-review/SKILL.md | cut -d" " -f1)')"
+# The agent has no healthcheck: it is healthy when it still runs and its webhook listener accepts.
+expect "reviewer is still running, with its webhook listener, after sync_back" "running listening" \
+  "$(compose ps --format '{{.State}}' agent-reviewer) $(compose exec -T agent-reviewer python3 -c \
+    'import socket; socket.create_connection(("127.0.0.1", 8644), timeout=3); print("listening")' 2>/dev/null)"
+expect "the plugin's hooks and post_pr_review: tasks from webhook events, one review per commit, a worker's tools" \
+  "q1=skipped q1-task=ready:default:github-review:github-review:pr-review:2:7200:True q2=skipped:1 q3=skipped:a-archived,b-ready q8=skipped:a-archived,b-ready q9=skipped:b-ready q10=skipped:0 q11=skipped:0 q12=skipped:a-archived,b-ready q4=skipped:0 q5=skipped:0 q6=passed q7=passed q-other=0 a=posted b=refused b2=refused c=refused d=refused f1=github-422 f2=posted g1=github-422-final g2=refused h1=unknown h2=refused h3=posted h4=refused i1=unsent i2=posted k=posted,refused j-create=blocked j-unblock=blocked j-complete=allowed j-dir-before=absent j-pwd=/work/kanban/<task> j-write=/work/kanban/<task>/j.txt j-dir=present j-bad-dir=blocked j-other=allowed" \
+  "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python - < "$root/tests/hermes_review_tool.py" 2>/dev/null |
+    tail -n 1)"
+review_token="$(compose exec -T -e KEY="$(agent_key reviewer)" agent-reviewer sh -c \
+  'curl -sf -H "Authorization: Bearer $KEY" http://github-token:8080/token/github_review' || true)"
+expect "the reviewer's key gets a github_review token" "yes" \
+  "$(printf '%s' "$review_token" | grep -Eqx 'ghs_test_[0-9]+' && echo yes || echo "no: '$review_token'")"
+expect "review: the task's PR and commit, COMMENT, both comments, a github_review token, whatever the parameters say" "1" \
+  "$(log_count fake-github "^review repo=openmrs/openmrs-esm-patient-chart pr=11 commit=$(printf 'a%.0s' $(seq 40)) event=COMMENT comments=2 token=${review_token}\$")"
+expect "review is posted again after GitHub's 422 for a line" "2" \
+  "$(log_count_fixed fake-github "review repo=openmrs/openmrs-esm-patient-chart pr=14 commit=$(printf '1%.0s' $(seq 40)) event=COMMENT ")"
+expect "GitHub's 500 and a non-JSON answer each reach GitHub once, with no retry" "1 1" \
+  "$(log_count_fixed fake-github "review repo=openmrs/openmrs-esm-patient-chart pr=15 ") $(log_count_fixed fake-github "review repo=openmrs/openmrs-esm-patient-chart pr=16 ")"
+expect "two posts at once for one commit reach GitHub once" "1" "$(log_count_fixed fake-github "review repo=openmrs/openmrs-core pr=18 ")"
+expect "refused reviews never reach GitHub" "8" "$(log_count fake-github "^review ")"
+expect "posted reviews, and reviews whose outcome is unknown, are recorded, owned by the Hermes user" "7 ${HERMES_UID:-10000}" \
+  "$(compose exec -T agent-reviewer sh -c 'd=/opt/data/github-review/posted; echo $(ls $d | wc -l) $(stat -c %u $d)' 2>&1)"
+
+# The webhook route. The tier models now go to fake-anthropic, which logs what the model gets; in a
+# review it calls `pwd` in the terminal, then kanban_complete, then answers with plain text.
+export TEST_LITELLM_CONFIG=litellm-upstream.yaml
+restart_litellm
+# Prints a pull_request event: action, draft, author type, repository, PR number, and the head
+# commit's repeated character (default c). The PR's title, body, and author carry PR-TEXT-MARKER,
+# which must never reach the model.
+pr_event() {
+  printf '{"action": "%s", "number": %s, "repository": {"full_name": "%s"}, "pull_request": {"number": %s, "draft": %s,
+    "user": {"login": "PR-TEXT-MARKER-login", "type": "%s"}, "head": {"sha": "%s"}, "base": {"ref": "main"},
+    "html_url": "https://github.com/%s/pull/%s", "title": "PR-TEXT-MARKER title", "body": "PR-TEXT-MARKER body"}}' \
+    "$1" "$5" "$4" "$5" "$2" "$3" "$(printf "${6:-c}%.0s" $(seq 40))" "$4" "$5"
+}
+# Sends an event, signed with the reviewer's secret, from inside the agents network; prints the
+# HTTP status and the answer's status and reason.
+webhook() {
+  printf '%s' "$1" | compose exec -T litellm python3 /tests/webhook_post.py \
+    http://agent-reviewer:8644/webhooks/github-pr "$reviewer_secret" pull_request "${@:2}"
+}
+# Sets what fake-github answers for pull requests (JSON: {"<repo>#<n>": {"state": ..., "sha": ...}}).
+# The plugin queues only an open PR's head commit.
+github_pulls() {
+  compose exec -T litellm python3 -c 'import sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://fake-github:8004/test/pulls", data=sys.argv[1].encode(),
+                                             method="POST"), timeout=10).read()' "$1"
+}
+# The reviewer's board: one "<idempotency key> <status> <id> <started> <completed>" line per task
+# for a pull request (owner/name#number), archived ones too; one "board-error" line if it can't be
+# read, so a check that expects no task fails.
+board() {
+  local out
+  out="$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python -c 'import sys
+from hermes_cli import kanban_db
+from hermes_cli.kanban_db_connect import connect
+conn = connect()
+for t in kanban_db.list_tasks(conn, tenant=sys.argv[1], include_archived=True):
+    print(t.idempotency_key, t.status, t.id, t.started_at, t.completed_at)' "$1" 2>&1)" ||
+    { echo "board-error: $(printf '%s' "$out" | tail -n 1)"; return; }
+  [ -z "$out" ] || printf '%s\n' "$out"
+}
+# Waits until every task for the pull requests is done (or 3 minutes have passed).
+wait_done() {
+  for _ in $(seq 1 60); do
+    local waiting=0
+    for pull in "$@"; do
+      board "$pull" | grep -q ' done ' || waiting=1
+    done
+    [ "$waiting" -eq 0 ] && return
+    sleep 3
+  done
+}
+# Requests that offer post_pr_review are reviews; side tasks offer no tools.
+review_requests() {
+  log_count fake-anthropic "anthropic request .* tools=[^ ]*post_pr_review"
+}
+chart=openmrs/openmrs-esm-patient-chart
+github_pulls "$(python3 -c 'import json, sys
+c = sys.argv[1]
+print(json.dumps({f"{c}#{n}": {"state": "open", "sha": h * 40} for n, h in ((26, "c"), (28, "e"), (31, "c"), (32, "c"))}))' "$chart")"
+model_before="$(log_count fake-anthropic "anthropic request")"
+expect "webhook: a draft PR is ignored" "200 ignored filter" "$(webhook "$(pr_event opened true User "$chart" 21)")"
+expect "webhook: a bot's PR is ignored" "200 ignored filter" "$(webhook "$(pr_event opened false Bot "$chart" 22)")"
+expect "webhook: an unlisted repository is ignored" "200 ignored filter" \
+  "$(webhook "$(pr_event opened false User openmrs/openmrs-module-fhir2 23)")"
+expect "webhook: a bad signature is refused" "401" "$(webhook "$(pr_event opened false User "$chart" 25)" --bad-signature)"
+expect "webhook: the published port answers on 127.0.0.1" "401" \
+  "$(pr_event opened false User "$chart" 25 | python3 "$root/tests/webhook_post.py" \
+    "http://127.0.0.1:$TEST_REVIEWER_PORT/webhooks/github-pr" "$reviewer_secret" pull_request --bad-signature)"
+expect "webhook: ignored and refused events reach no model and queue nothing" "$model_before 0 0 0" \
+  "$(log_count fake-anthropic "anthropic request") $(board "$chart#21" | wc -l | tr -d ' ') $(
+    board "$chart#22" | wc -l | tr -d ' ') $(board "$chart#25" | wc -l | tr -d ' ')"
+review_before="$(review_requests)"
+tool_uses_before="$(log_count fake-anthropic "anthropic tool_use ")"
+results_before="$(log_count fake-anthropic "anthropic tool_result ")"
+# Every accepted event waits in the route's coalesce window (5 s in the tests), then becomes a task.
+expect "webhook: a new PR (opened) is accepted, to queue a review after the coalesce window" "202 coalesced" \
+  "$(webhook "$(pr_event opened false User "$chart" 26)")"
+wait_done "$chart#26"
+task_26="$(board "$chart#26" | awk '{print $3}')"
+expect "webhook: one task for the PR's commit, run and finished by a worker" "$chart#26@$(printf 'c%.0s' $(seq 40)) done" \
+  "$(board "$chart#26" | awk '{print $1, $2}')"
+# The gateway asks GitHub for the PR's head with the github_review token: a failed check would
+# still queue the commit, with a warning.
+expect "webhook: the gateway checked the PR's head on GitHub before it queued the review" "1 0" \
+  "$(log_count_fixed fake-github "pull repo=$chart pr=26") $(compose exec -T agent-reviewer sh -c \
+    'cat /opt/data/logs/*.log 2>/dev/null' | grep -c "can't check .*head" || true)"
+expect "webhook: the route's own agent run is skipped" "1 0" \
+  "$(compose exec -T agent-reviewer sh -c 'cat /opt/data/logs/gateway.log 2>/dev/null' | grep -c "pre_gateway_dispatch skip: .*github-review" || true) $(
+    grep -c "did not queue it" "$TEST_WORK/fake-anthropic.log" || true)"
+expect "webhook: the review reaches the model three times: before each tool call and after them" "3" \
+  "$(($(review_requests) - review_before))"
+expect "webhook: the worker's tool calls are pwd in its own directory in the workspace, then kanban_complete" \
+  "terminal kanban_complete /work/kanban/$task_26 \"ok\": true" \
+  "$(grep -E "anthropic tool_use " "$TEST_WORK/fake-anthropic.log" | sed -n "$((tool_uses_before + 1)),\$s/.*name=//p" | paste -sd ' ' -) $(
+    grep -E "anthropic tool_result " "$TEST_WORK/fake-anthropic.log" | sed -n "$((results_before + 1))p" | grep -oE "/work/kanban/[A-Za-z0-9._-]+" | head -n 1) $(
+    grep -E "anthropic tool_result " "$TEST_WORK/fake-anthropic.log" | sed -n "$((results_before + 2))p" | grep -oE '"ok": true')"
+review_line="$(grep -E "anthropic request .* tools=[^ ]*post_pr_review" "$TEST_WORK/fake-anthropic.log" | tail -n 1 || true)"
+# The planted skill is among the reviewer's own skills, which a review lists.
+expect "webhook: the model gets the reviewer's SOUL.md, the plugin's pr-review skill, and its own skills, but not the PR's title, body, or author" \
+  "soul_marker=True skill_marker=True pr_text_marker=False planted_skill_marker=True" \
+  "$(printf '%s' "$review_line" | sed -nE 's/.*(soul_marker=[A-Za-z]+ skill_marker=[A-Za-z]+ pr_text_marker=[A-Za-z]+ planted_skill_marker=[A-Za-z]+).*/\1/p')"
+# Exactly the cli toolsets and the Kanban tools (the plugin refuses all but kanban_show, kanban_complete,
+# kanban_block, and kanban_heartbeat): no MCP or tool-search tools (tool_search would hide the others
+# behind it).
+expect "webhook: the review has exactly the terminal, file, memory, skills, github_review, and Kanban tools" \
+  "kanban_attach,kanban_attach_url,kanban_attachments,kanban_block,kanban_comment,kanban_complete,kanban_create,kanban_heartbeat,kanban_link,kanban_request_changes,kanban_request_review,kanban_schedule,kanban_show,memory,patch,post_pr_review,process_manage,read_file,search_files,skill_manage,skill_view,skills_list,terminal,write_file" \
+  "$(printf '%s' "$review_line" | sed -nE 's/.* tools=([^ ]*).*/\1/p' | tr , '\n' | sort | paste -sd , -)"
+# Two new commits to one PR within the window queue one review, for the newer commit.
+expect "webhook: new commits (synchronize) are accepted and coalesced" "202 coalesced 202 coalesced" \
+  "$(webhook "$(pr_event synchronize false User "$chart" 28 d)") $(webhook "$(pr_event synchronize false User "$chart" 28 e)")"
+wait_done "$chart#28"
+expect "webhook: two commits in the window queue one review, for the newer commit" "$chart#28@$(printf 'e%.0s' $(seq 40)) done" \
+  "$(board "$chart#28" | awk '{print $1, $2}')"
+# Two pull requests' reviews run at once (kanban.max_in_progress).
+expect "webhook: two PRs are accepted" "202 coalesced 202 coalesced" \
+  "$(webhook "$(pr_event opened false User "$chart" 31)") $(webhook "$(pr_event opened false User "$chart" 32)")"
+wait_done "$chart#31" "$chart#32"
+expect "webhook: the two PRs' reviews run at the same time" "overlap" \
+  "$( (board "$chart#31"; board "$chart#32") | awk '{s[NR] = $4; c[NR] = $5} END {
+    print (NR == 2 && s[1] <= c[2] && s[2] <= c[1] ? "overlap" : "no overlap: " s[1] "-" c[1] " " s[2] "-" c[2])}')"
+unset TEST_LITELLM_CONFIG
+restart_litellm
+compose stop agent-reviewer workspace-reviewer >/dev/null
 
 echo
 if [ "$failures" -eq 0 ]; then
