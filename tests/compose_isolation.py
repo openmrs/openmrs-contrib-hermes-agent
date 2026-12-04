@@ -18,6 +18,8 @@ import json
 import os
 import sys
 
+# HERMES_KANBAN_HOME and HERMES_KANBAN_WORKSPACES_ROOT are paths (the agent's boards, Kanban tasks'
+# directories), not secrets.
 AGENT_ENV_ALLOWED = {"HERMES_UID", "HERMES_GID", "HERMES_WRITE_SAFE_ROOT", "HERMES_KANBAN_HOME",
                      "HERMES_KANBAN_WORKSPACES_ROOT"}
 # The agent's boards, which its board page also mounts: in its own home, nowhere else.
@@ -44,6 +46,15 @@ SECRET_FILES = {
 # JIRA_API_TOKEN, ATLASSIAN_OAUTH_ACCESS_TOKEN, ALLOW_GLOBAL_CRED_FALLBACK) would let callers act
 # without one.
 MCP_ATLASSIAN_ENV_ALLOWED = {"ATLASSIAN_OAUTH_ENABLE", "TOOLSETS", "ENABLED_TOOLS"}
+# Read-only binds an agent has beyond the four every agent has (target: source in the repository).
+AGENT_EXTRA_BINDS = {
+    "agent-reviewer": {
+        "/etc/hermes/config.yaml": "hermes/reviewer/config.yaml",
+    },
+}
+# A workspace's cache volume, if not the shared workspace-cache. The reviewer builds untrusted PRs,
+# so it gets its own: a poisoned cache can't reach other agents.
+WORKSPACE_CACHE = {"workspace-reviewer": "reviewer-cache"}
 
 
 def marker(secret):
@@ -106,9 +117,19 @@ for name, service in sorted(agents.items()):
     envs = [m for m in agents_data if m.get("target") == "/opt/data/.env"]
     souls = [m for m in service_mounts if m.get("target") == "/opt/data/SOUL.md"]
     configs = [m for m in service_mounts if m.get("target") == "/opt/data/config.yaml"]
-    check(f"{name}: mounts only its own agents-data subdirectory, .env, SOUL.md, and config.yaml",
-          len(service_mounts) == 4 and len(agents_data) == 2 and len(data) == 1 and len(envs) == 1
-          and len(souls) == 1 and len(configs) == 1, service_mounts)
+    extra_binds = AGENT_EXTRA_BINDS.get(name, {})
+    extras = [m for m in service_mounts if m.get("target") in extra_binds]
+    check(f"{name}: mounts only its own agents-data subdirectory, .env, SOUL.md, and config.yaml"
+          + (f", and {', '.join(sorted(extra_binds))}" if extra_binds else ""),
+          len(service_mounts) == 4 + len(extra_binds) and len(agents_data) == 2 and len(data) == 1
+          and len(envs) == 1 and len(souls) == 1 and len(configs) == 1 and len(extras) == len(extra_binds),
+          service_mounts)
+    for target, source in sorted(extra_binds.items()):
+        found = [m for m in extras if m.get("target") == target]
+        check(f"{name}: {target} is {source}, read-only",
+              len(found) == 1 and found[0].get("type") == "bind" and found[0].get("read_only") is True
+              and str(found[0].get("source", "")).replace("\\", "/").endswith(f"/{source}"),
+              found)
     check(f"{name}: agents-data subdirectory is {expected_subpath!r}",
           len(data) == 1 and data[0].get("type") == "volume"
           and (data[0].get("volume") or {}).get("subpath") == expected_subpath,
@@ -210,9 +231,10 @@ for name, service in sorted(workspaces.items()):
     check(f"{name}: read-only root filesystem", service.get("read_only") is True, service.get("read_only"))
     service_mounts = mounts(service)
     configs = [m for m in service_mounts if m.get("source") == "workspace-config"]
-    caches = [m for m in service_mounts if m.get("source") == "workspace-cache" and m.get("target") == "/cache"]
+    cache_volume = WORKSPACE_CACHE.get(name, "workspace-cache")
+    caches = [m for m in service_mounts if m.get("source") == cache_volume and m.get("target") == "/cache"]
     work = [m for m in service_mounts if m.get("target") == "/work" and not m.get("source")]
-    check(f"{name}: mounts only its own workspace-config subdirectory, the cache, and an anonymous /work",
+    check(f"{name}: mounts only its own workspace-config subdirectory, the {cache_volume} cache, and an anonymous /work",
           len(service_mounts) == 3 and len(configs) == 1 and len(caches) == 1 and len(work) == 1, service_mounts)
     check(f"{name}: workspace-config subdirectory is {expected_subpath!r}, read-only",
           len(configs) == 1 and configs[0].get("type") == "volume" and configs[0].get("read_only") is True
@@ -250,6 +272,15 @@ for name, service in services.items():
             check(f"{name}: no Docker socket", False, m)
     for secret in secrets(service):
         check(f"{name}: may receive secrets/{secret}", name in SECRET_FILES[secret])
+
+# Every published port is on 127.0.0.1; the operator exposes the reviewer's webhook to GitHub.
+for name, service in sorted(services.items()):
+    for port in service.get("ports") or []:
+        check(f"{name}: port bound to 127.0.0.1 only", port.get("host_ip") == "127.0.0.1", port)
+reviewer_ports = services.get("agent-reviewer", {}).get("ports") or []
+check("agent-reviewer: publishes only 8644, on 127.0.0.1",
+      [(p.get("host_ip") or "0.0.0.0", p.get("target"), str(p.get("published"))) for p in reviewer_ports]
+      == [("127.0.0.1", 8644, "8644")], reviewer_ports)
 
 admin, litellm, postgres = services.get("admin", {}), services["litellm"], services["postgres"]
 github_token = services.get("github-token", {})

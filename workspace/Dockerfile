@@ -1,5 +1,6 @@
 # workspace: where an agent's commands run, over SSH (Hermes' `ssh` terminal backend), away from the
-# agent's tokens. Has JDKs 8, 11, 17, and 21, Maven, Node with Yarn and pnpm (via Corepack), and gh.
+# agent's tokens. Has JDKs 8, 11, 17, and 21, Maven, Node with Yarn and pnpm (via Corepack), gh,
+# and Chromium with agent-browser.
 #
 # Images are pinned by tag and digest. To update: a JDK or Node, its FROM line; Maven, MAVEN_VERSION
 # and MAVEN_SHA512 (from apache-maven-<version>-bin.tar.gz.sha512); gh, GH_VERSION and both checksums
@@ -46,6 +47,32 @@ COPY --from=gh /gh /usr/local/lib/gh/gh
 COPY gh /usr/local/bin/gh
 COPY gitconfig /etc/gitconfig
 RUN chmod 755 /usr/local/bin/gh && chmod 644 /etc/gitconfig
+
+# Chromium and agent-browser, for checking web UIs. Chromium comes from a debian-security snapshot
+# so the exact version stays installable on amd64 and arm64; chromium-common is pinned too, since
+# the live trixie-security source may be newer. To update, pick a snapshot whose trixie-security has
+# the new version and set both ARGs.
+#
+# agent-browser's settings are in a wrapper because Docker's ENV doesn't reach SSH sessions.
+# Chromium's own sandbox needs privileges the container drops, so the container is the sandbox. The
+# version check is off: it calls Google and suggests `agent-browser install`, another browser.
+ARG CHROMIUM_SNAPSHOT=20261123T171314Z
+ARG CHROMIUM_VERSION=156.0.8078.108-1~deb13u1
+ARG AGENT_BROWSER_VERSION=0.43.0
+RUN echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/debian-security/$CHROMIUM_SNAPSHOT/ trixie-security main" \
+    > /etc/apt/sources.list.d/chromium-snapshot.list \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends "chromium=$CHROMIUM_VERSION" "chromium-common=$CHROMIUM_VERSION" \
+  && rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/chromium-snapshot.list
+RUN npm install -g --cache /tmp/npm-cache "agent-browser@$AGENT_BROWSER_VERSION" \
+  && rm -rf /tmp/npm-cache \
+  && ln -s "$(readlink -f /usr/local/bin/agent-browser)" /usr/local/lib/agent-browser \
+  && rm /usr/local/bin/agent-browser \
+  && printf '%s\n' '#!/bin/sh' \
+    'export AGENT_BROWSER_EXECUTABLE_PATH=/usr/bin/chromium AGENT_BROWSER_ARGS=--no-sandbox AGENT_BROWSER_NO_VERSION_CHECK=1' \
+    'exec /usr/local/lib/agent-browser "$@"' > /usr/local/bin/agent-browser \
+  && chmod 755 /usr/local/bin/agent-browser \
+  && agent-browser --version
 
 # The agent's login user. Password "*", not useradd's "!", which sshd treats as locked even for keys.
 ARG WORKSPACE_UID=20000
