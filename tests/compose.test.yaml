@@ -1,8 +1,9 @@
 # Compose override for tests/run.sh: tests/fixtures secrets, the generated mock LiteLLM config,
-# fake Jev, Atlassian, Anthropic, and GitHub endpoints, and a git server standing in for GitHub for the
-# workspace. TEST_WORK is run.sh's temporary directory and TEST_SLOT its slot (0-9), which keeps
-# concurrent runs' bridge names and images apart. Images built from this repository get per-slot
-# tags so a run never uses another run's build, or overwrites the running stack's.
+# fake Jev, Atlassian, Anthropic, and GitHub endpoints, a git server standing in for GitHub for the
+# workspace, and a fake OIDC provider (standing in for Keycloak) and model for the board page.
+# TEST_WORK is run.sh's temporary directory and TEST_SLOT its slot (0-9), which keeps concurrent runs'
+# bridge names and images apart. Images built from this repository get per-slot tags so a run never
+# uses another run's build, or overwrites the running stack's.
 
 services:
   postgres:
@@ -54,6 +55,25 @@ services:
       - ${TEST_WORK}/github-levels.json:/app/levels.json:ro
 
   agent-default:
+    image: hermes-agent:test-${TEST_SLOT}
+
+  # Logs in through tests/fake_oidc.py, whose certificate authority it trusts. Its address is
+  # kanban-web-default's port in its namespace, which the check script (run in fake-oidc, also on
+  # boards-egress) reaches as board-default:8080.
+  board-default:
+    image: hermes-agent:test-${TEST_SLOT}
+    environment:
+      HERMES_DASHBOARD_OIDC_ISSUER: https://fake-oidc:8443
+      # run.sh sets TEST_BOARD_URL to a loopback address once, to check that the page then refuses everyone.
+      HERMES_DASHBOARD_PUBLIC_URL: ${TEST_BOARD_URL:-http://board-default:8080}
+      SSL_CERT_FILE: /tls/ca.crt
+    ports: !override
+      - "127.0.0.1:${TEST_BOARD_PORT:-19119}:8080"
+    volumes:
+      - ${TEST_WORK}/tls/ca.crt:/tls/ca.crt:ro
+      - ./tests:/tests:ro
+
+  kanban-web-default:
     image: hermes-agent:test-${TEST_SLOT}
 
   # A 15-second idle limit, so run.sh can watch a reset.
@@ -118,6 +138,22 @@ services:
       - ./tests/fake_onyx.py:/app/fake_onyx.py:ro
     command: ["python", "-u", "/app/fake_onyx.py"]
 
+  fake-oidc:
+    image: hermes-agent:test-${TEST_SLOT}
+    networks: [boards-egress]
+    volumes:
+      - ./tests:/tests:ro
+      - ${TEST_WORK}/tls:/tls:ro
+    entrypoint: ["/opt/hermes/.venv/bin/python", "-u", "/tests/fake_oidc.py"]
+
+  # The board chat checks' model, reached directly rather than through LiteLLM (tests/board_chat_checks.py).
+  fake-openai:
+    image: python:3.12-slim
+    networks: [boards]
+    volumes:
+      - ./tests/fake_openai.py:/app/fake_openai.py:ro
+    command: ["python", "-u", "/app/fake_openai.py"]
+
   fake-anthropic:
     image: python:3.12-slim
     networks: [agents]
@@ -156,3 +192,7 @@ networks:
     driver_opts: {com.docker.network.bridge.name: "ht${TEST_SLOT}-onyx-egress"}
   onyx-ui:
     driver_opts: {com.docker.network.bridge.name: "ht${TEST_SLOT}-onyx-ui"}
+  boards:
+    driver_opts: {com.docker.network.bridge.name: "ht${TEST_SLOT}-boards"}
+  boards-egress:
+    driver_opts: {com.docker.network.bridge.name: "ht${TEST_SLOT}-boards-eg"}
