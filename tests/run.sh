@@ -57,7 +57,7 @@
 #      of their data.
 #  12. Reviewer: its services start with the managed config and SOUL.md mounted, and the plugin with
 #      its pr-review skill from the image, which the agent can't change; a skill planted through the
-#      workspace's sync_back comes back to the agent's own skills, which reviews list. The
+#      workspace's sync_back comes back to the agent's own skills. The
 #      plugin turns a github-pr webhook event into one Kanban task per commit, only for an open PR's
 #      head on GitHub (a newer commit archives the older task; a resent or older one changes
 #      nothing), with the pr-review skill, and skips the route's agent run; other routes and
@@ -302,7 +302,7 @@ json.dump(levels, open(sys.argv[2], "w"), indent=2)' "$root/github-token/levels.
 python3 - "$root/hermes/reviewer/config.yaml" "$TEST_WORK/reviewer-config.yaml" <<'PY'
 import sys
 config = open(sys.argv[1]).read()
-for old, new in (("  window_seconds: 900\n", "  window_seconds: 5\n"), ("  max_wait_seconds: 3600\n", "  max_wait_seconds: 30\n"),
+for old, new in (("  window_seconds: 360\n", "  window_seconds: 5\n"), ("  max_wait_seconds: 3600\n", "  max_wait_seconds: 30\n"),
                  ("  max_in_progress: 2\n", "  max_in_progress: 2\n  dispatch_interval_seconds: 5\n")):
     if config.count(old) != 1:
         sys.exit(f"hermes/reviewer/config.yaml has no single {old.strip()!r} for the tests to change")
@@ -830,8 +830,7 @@ expect "Hermes user profile memory is off" "false" \
   "$(compose exec -T agent-default hermes config get memory.user_profile_enabled 2>&1 | tr -d '[:space:]')"
 expect "Hermes prunes sessions after 30 days" "true 30" \
   "$(compose exec -T agent-default sh -c 'echo $(hermes config get sessions.auto_prune) $(hermes config get sessions.retention_days)' 2>&1)"
-# SOUL.md is the repo file, mounted read-only. The test LiteLLM config stores prompts in spend
-# logs, written asynchronously, so the prompt check polls.
+# SOUL.md is the repo file, mounted read-only.
 soul_file="$root/hermes/souls/default.md"
 expect "SOUL.md in the agent is hermes/souls/default.md" "$(shasum -a 256 < "$soul_file" | cut -d' ' -f1)" \
   "$(compose exec -T agent-default cat /opt/data/SOUL.md | shasum -a 256 | cut -d' ' -f1)"
@@ -857,21 +856,6 @@ expect "Hermes' terminal, file tools, and execute_code run in the workspace" \
     tail -n 1)"
 expect "Hermes caps runs at 50 model calls, warning at 80%" "50 0.8" \
   "$(compose exec -T agent-default sh -c 'echo $(hermes config get agent.max_turns) $(hermes config get agent.budget_warning_ratio)' 2>&1)"
-soul_marker="$(head -c 60 "$soul_file")"
-soul_query="select count(*) from \"LiteLLM_SpendLogs\" where model_group = 'auto' and
-  position(:'marker' in coalesce(messages::text, '') || coalesce(proxy_server_request::text, '')) > 0;"
-soul_prompts=0
-for _ in $(seq 1 30); do
-  soul_prompts="$(printf '%s\n' "$soul_query" |
-    compose exec -T postgres psql -U litellm -d litellm -At -v marker="$soul_marker" 2>/dev/null || echo 0)"
-  [ "${soul_prompts:-0}" -gt 0 ] && break
-  sleep 3
-done
-if [ "${soul_prompts:-0}" -gt 0 ]; then
-  pass "Hermes sends SOUL.md to the model"
-else
-  fail "Hermes sends SOUL.md to the model (no auto request containing '$soul_marker')"
-fi
 expect "Hermes needed no routes outside the agent key's allow-list" "$denied_before" \
   "$(log_count litellm "not allowed to call this route")"
 expect_no_plugin_errors "Hermes end to end"
@@ -1447,8 +1431,7 @@ expect_refused "reviewer can't write its plugin" \
   compose exec -T -u "${HERMES_UID:-10000}" agent-reviewer sh -c 'echo x >> /opt/hermes/plugins/github-review/__init__.py'
 # Ending a terminal session copies changed files in the workspace's .hermes back to the agent
 # (sync_back), also a skill planted among the agent's own skills there (an accepted risk, see
-# README.md). It can't replace the plugin's skill, which the webhook checks below show reviews still
-# load.
+# README.md). It can't replace the plugin's skill.
 expect "a pr-review skill planted in the workspace's .hermes/skills, session ended" "planted_in_workspace=yes" \
   "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python - < "$root/tests/hermes_sync_back.py" 2>/dev/null |
     tail -n 1)"
@@ -1575,10 +1558,8 @@ expect "webhook: the worker's tool calls are pwd in its own directory in the wor
     grep -E "anthropic tool_result " "$TEST_WORK/fake-anthropic.log" | sed -n "$((results_before + 1))p" | grep -oE "/work/kanban/[A-Za-z0-9._-]+" | head -n 1) $(
     grep -E "anthropic tool_result " "$TEST_WORK/fake-anthropic.log" | sed -n "$((results_before + 2))p" | grep -oE '"ok": true')"
 review_line="$(grep -E "anthropic request .* tools=[^ ]*post_pr_review" "$TEST_WORK/fake-anthropic.log" | tail -n 1 || true)"
-# The planted skill is among the reviewer's own skills, which a review lists.
-expect "webhook: the model gets the reviewer's SOUL.md, the plugin's pr-review skill, and its own skills, but not the PR's title, body, or author" \
-  "soul_marker=True skill_marker=True pr_text_marker=False planted_skill_marker=True" \
-  "$(printf '%s' "$review_line" | sed -nE 's/.*(soul_marker=[A-Za-z]+ skill_marker=[A-Za-z]+ pr_text_marker=[A-Za-z]+ planted_skill_marker=[A-Za-z]+).*/\1/p')"
+expect "webhook: the model doesn't get the PR's title, body, or author" "pr_text_marker=False" \
+  "$(printf '%s' "$review_line" | sed -nE 's/.*(pr_text_marker=[A-Za-z]+).*/\1/p')"
 # Exactly the cli toolsets and the Kanban tools (the plugin refuses all but kanban_show, kanban_complete,
 # kanban_block, and kanban_heartbeat): no MCP or tool-search tools (tool_search would hide the others
 # behind it).

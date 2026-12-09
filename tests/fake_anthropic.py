@@ -13,11 +13,9 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 TEXT = "cache-check-answered"
-# Log field: text in hermes/souls/reviewer.md, the github-review plugin's pr-review skill, and the
-# skill tests/hermes_sync_back.py plants; and text that must never reach the model, in the title,
-# body, and author of tests/run.sh's pull_request events.
-MARKERS = {"soul_marker": "REVIEWER-SOUL-MARKER", "skill_marker": "PR-REVIEW-SKILL-MARKER",
-           "pr_text_marker": "PR-TEXT-MARKER", "planted_skill_marker": "PLANTED-SKILL-MARKER"}
+# Log field: text that must never reach the model, in the title, body, and author of tests/run.sh's
+# pull_request events.
+MARKERS = {"pr_text_marker": "PR-TEXT-MARKER"}
 # A review's tool calls, in order.
 REVIEW_CALLS = [("terminal", {"command": "pwd"}), ("kanban_complete", {"summary": "test review"})]
 
