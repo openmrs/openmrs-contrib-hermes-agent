@@ -373,8 +373,8 @@ fi
 # agent with a board page (and the page) use kanban-shared/, so other agents' boards stay put.
 kanban_homes='import json, sys
 services = json.load(sys.stdin)["services"]
-print(" ".join(f"{name}={(s.get('environment') or {}).get('HERMES_KANBAN_HOME', 'default')}"
-               for name, s in sorted(services.items()) if name.startswith(("agent-", "board-"))))'
+homes = {name: (s.get("environment") or {}).get("HERMES_KANBAN_HOME", "default") for name, s in services.items()}
+print(" ".join(f"{name}={home}" for name, home in sorted(homes.items()) if name.startswith(("agent-", "board-"))))'
 expect "only agents with a board page have their own Kanban home" \
   "agent-default=default agent-reviewer=default | agent-default=/opt/data/kanban-shared agent-reviewer=default board-default=/opt/data/kanban-shared" \
   "$(python3 -c "$kanban_homes" < "$TEST_WORK/compose.json") | $(python3 -c "$kanban_homes" < "$TEST_WORK/compose-board.json")"
