@@ -161,7 +161,7 @@ services:
       - ${TEST_WORK}/github-app.pub.pem:/app/public.pem:ro
     command: ["python", "-u", "/app/fake_github.py"]
 
-# Bridge names must be unique on the host (see compose.yaml), so each slot has its own, and none
+# Bridge names must be unique on the host (see compose.yml), so each slot has its own, and none
 # is the stack's. Linux limits them to 15 characters.
 networks:
   agents:

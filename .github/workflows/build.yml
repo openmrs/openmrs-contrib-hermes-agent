@@ -39,10 +39,10 @@ jobs:
         id: buildx
 
       # Loads the publish job's cached layers into the builder, so tests/run.sh's `compose build`
-      # mostly reuses them. Build arguments must match compose.yaml's, or the layers won't match.
-      - name: Read build arguments from compose.yaml
+      # mostly reuses them. Build arguments must match compose.yml's, or the layers won't match.
+      - name: Read build arguments from compose.yml
         id: args
-        run: echo "hermes_image=$(yq '."x-hermes-agent".build.args.HERMES_IMAGE' compose.yaml)" >> "$GITHUB_OUTPUT"
+        run: echo "hermes_image=$(yq '."x-hermes-agent".build.args.HERMES_IMAGE' compose.yml)" >> "$GITHUB_OUTPUT"
 
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -111,16 +111,16 @@ jobs:
             tags="$IMAGE:nightly,$IMAGE:${GITHUB_SHA::7}"
           fi
           echo "tags=$tags" >> "$GITHUB_OUTPUT"
-          # Build from the Hermes base pinned in compose.yaml, like the stack and tests. `config`
+          # Build from the Hermes base pinned in compose.yml, like the stack and tests. `config`
           # needs every required env file, so it uses the tests' placeholder secrets.
           build_args=""
           if [ "$CONTEXT" = "hermes/image" ]; then
             python3 tests/compose_isolation.py write-secrets "$RUNNER_TEMP/compose-config/secrets"
             hermes_image=$(docker compose --profile '*' --project-directory "$RUNNER_TEMP/compose-config" \
-              -f compose.yaml config --no-env-resolution --format json \
+              -f compose.yml config --no-env-resolution --format json \
               | jq -r '.services["agent-default"].build.args.HERMES_IMAGE')
             if [ -z "$hermes_image" ] || [ "$hermes_image" = "null" ]; then
-              echo "::error::Could not read HERMES_IMAGE for agent-default from compose.yaml"
+              echo "::error::Could not read HERMES_IMAGE for agent-default from compose.yml"
               exit 1
             fi
             build_args="HERMES_IMAGE=$hermes_image"

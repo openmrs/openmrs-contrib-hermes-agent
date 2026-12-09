@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Checks this stack's security properties and the parts that depend on LiteLLM and Hermes
-# internals. Re-run after changing compose.yaml, any image or Dockerfile, litellm/, hermes/,
+# internals. Re-run after changing compose.yml, any image or Dockerfile, litellm/, hermes/,
 # admin/, github-token/, or workspace/.
 #
 # Usage: tests/run.sh
@@ -14,7 +14,7 @@
 # Needs Docker Compose 2.24.4+ (!override), and python3, openssl, shasum, base64, and git on host.
 #
 # What it checks:
-#   1. compose.yaml separates secrets, volumes, and networks; every service has no-new-privileges
+#   1. compose.yml separates secrets, volumes, and networks; every service has no-new-privileges
 #      and only the capabilities it needs; only the reviewer's webhook port is published beyond
 #      127.0.0.1 (static).
 #   2. Admin tool: agent add/edit/board/rotate/slack/delete; key lockdown (no management API, no
@@ -104,7 +104,7 @@ TEST_WORK="$(mktemp -d)"
 export TEST_WORK
 failures=0
 
-# Prints compose.yaml ($1) with the agent block of $2 (`bin/admin agent compose <name>`'s output)
+# Prints compose.yml ($1) with the agent block of $2 (`bin/admin agent compose <name>`'s output)
 # replaced by $3 (`agent compose <name> --board`'s), as an operator gives an agent a board page.
 with_board_page() {
   python3 - "$@" <<'EOF'
@@ -116,7 +116,7 @@ print(compose.replace(agent, board, 1), end="")
 EOF
 }
 
-# compose.yaml with a board page for `default`. compose.yaml itself has none.
+# compose.yml with a board page for `default`. compose.yml itself has none.
 python3 - "$root" "$TEST_WORK" <<'EOF'
 import sys
 sys.path.insert(0, sys.argv[1] + "/admin")
@@ -124,13 +124,13 @@ from hermes_admin.__main__ import compose_blocks
 open(sys.argv[2] + "/compose-default.yaml", "w").write(compose_blocks("default"))
 open(sys.argv[2] + "/compose-default-board.yaml", "w").write(compose_blocks("default", board=True))
 EOF
-with_board_page "$root/compose.yaml" "$TEST_WORK/compose-default.yaml" "$TEST_WORK/compose-default-board.yaml" \
-  > "$TEST_WORK/compose.yaml"
+with_board_page "$root/compose.yml" "$TEST_WORK/compose-default.yaml" "$TEST_WORK/compose-default-board.yaml" \
+  > "$TEST_WORK/compose.yml"
 
 compose() {
   # shellcheck disable=SC2086 # compose_cmd may be two words ("docker compose")
   $compose_cmd --progress quiet -p "hermes-test-$TEST_SLOT" --project-directory "$root" \
-    -f "$TEST_WORK/compose.yaml" -f "$root/tests/compose.test.yaml" "$@"
+    -f "$TEST_WORK/compose.yml" -f "$root/tests/compose.test.yaml" "$@"
 }
 
 cleanup() {
@@ -348,26 +348,26 @@ openssl x509 -req -in "$TEST_WORK/tls/fake-oidc.csr" -CA "$TEST_WORK/tls/ca.crt"
   -CAcreateserial -out "$TEST_WORK/tls/fake-oidc.crt" -days 1 -extfile "$TEST_WORK/tls/ext" 2>/dev/null
 chmod 644 "$TEST_WORK"/tls/*
 
-echo "== 1. compose.yaml isolation (static)"
+echo "== 1. compose.yml isolation (static)"
 # Resolved against placeholder secrets (see tests/compose_isolation.py), so real secrets/*.env
 # never reach the output.
 python3 "$root/tests/compose_isolation.py" write-secrets "$TEST_WORK/compose-check/secrets"
 # shellcheck disable=SC2086
-if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$root/compose.yaml" \
+if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$root/compose.yml" \
   config --format json 2>/dev/null > "$TEST_WORK/compose.json" &&
   python3 "$root/tests/compose_isolation.py" < "$TEST_WORK/compose.json"; then
-  pass "compose.yaml isolation"
+  pass "compose.yml isolation"
 else
-  fail "compose.yaml isolation (see output above)"
+  fail "compose.yml isolation (see output above)"
 fi
 # shellcheck disable=SC2086
-if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$TEST_WORK/compose.yaml" \
+if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$TEST_WORK/compose.yml" \
   config --format json 2>/dev/null > "$TEST_WORK/compose-board.json" &&
   grep -q '"kanban-web-default"' "$TEST_WORK/compose-board.json" &&
   python3 "$root/tests/compose_isolation.py" < "$TEST_WORK/compose-board.json"; then
-  pass "compose.yaml with a board page isolation"
+  pass "compose.yml with a board page isolation"
 else
-  fail "compose.yaml with a board page isolation (see output above)"
+  fail "compose.yml with a board page isolation (see output above)"
 fi
 # Hermes keeps Kanban boards in an agent's home unless HERMES_KANBAN_HOME says otherwise. Only an
 # agent with a board page (and the page) use kanban-shared/, so other agents' boards stay put.
@@ -713,21 +713,21 @@ expect "purge removes the board page's home and LiteLLM user" "absent 404" \
   "$(admin_sh 'test -e /boards/nobody && echo present || echo absent') $(request GET /user/info?user_id=hermes-board-nobody "$master_key")"
 expect "unmanaged key untouched" "200" "$(request GET /v1/models "$unmanaged_key")"
 
-# `admin agent compose` must match compose.yaml's agent-default block and print the test stack's
+# `admin agent compose` must match compose.yml's agent-default block and print the test stack's
 # board page, and its blocks for a new agent and its page must pass the isolation checks.
 
 # Prints yes if stdin is non-empty and part of file $1.
 printed_in() {
   python3 -c 'import sys; printed = sys.stdin.read(); print("yes" if printed and printed in open(sys.argv[1]).read() else "no")' "$1"
 }
-expect "agent compose prints the agent-default block in compose.yaml, and --board the test stack's" "yes yes" \
-  "$(admin agent compose default 2>/dev/null | printed_in "$root/compose.yaml") $(
-    admin agent compose default --board 2>/dev/null | printed_in "$TEST_WORK/compose.yaml")"
-# The blocks use compose.yaml's anchors, so they go into a copy of it, not an override file.
+expect "agent compose prints the agent-default block in compose.yml, and --board the test stack's" "yes yes" \
+  "$(admin agent compose default 2>/dev/null | printed_in "$root/compose.yml") $(
+    admin agent compose default --board 2>/dev/null | printed_in "$TEST_WORK/compose.yml")"
+# The blocks use compose.yml's anchors, so they go into a copy of it, not an override file.
 admin agent compose extra 2>/dev/null > "$TEST_WORK/compose-extra-block.yaml" || true
 admin agent compose extra --board --board-port 9120 2>/dev/null > "$TEST_WORK/compose-extra-board.yaml" || true
 python3 -c 'import sys; c = open(sys.argv[1]).read(); b = open(sys.argv[2]).read(); print(c.replace("\nnetworks:\n", "\n" + b + "\nnetworks:\n", 1), end="")' \
-  "$root/compose.yaml" "$TEST_WORK/compose-extra-block.yaml" > "$TEST_WORK/compose-extra-plain.yaml"
+  "$root/compose.yml" "$TEST_WORK/compose-extra-block.yaml" > "$TEST_WORK/compose-extra-plain.yaml"
 with_board_page "$TEST_WORK/compose-extra-plain.yaml" "$TEST_WORK/compose-extra-block.yaml" \
   "$TEST_WORK/compose-extra-board.yaml" > "$TEST_WORK/compose-extra.yaml"
 # shellcheck disable=SC2086

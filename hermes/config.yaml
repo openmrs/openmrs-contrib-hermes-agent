@@ -3,7 +3,7 @@
 # apply on agent restart.
 
 # Hermes migrates older configs at startup by rewriting this stamp, which it can't do read-only, so
-# keep it at the compose.yaml image's version (see the upgrade checklist below).
+# keep it at the compose.yml image's version (see the upgrade checklist below).
 _config_version: 51
 
 model:
@@ -24,7 +24,7 @@ providers:
 # Side tasks (titles, compression, vision, ...) use `fast`, not the `auto` router. There's no global
 # setting and an unlisted task silently falls back to `auto`, so list every one.
 #
-# CHECK ON EVERY HERMES UPGRADE (HERMES_IMAGE in compose.yaml): new versions can add side tasks.
+# CHECK ON EVERY HERMES UPGRADE (HERMES_IMAGE in compose.yml): new versions can add side tasks.
 #   1. Run tests/run.sh; its side-task check fails on any task the image knows that isn't listed here.
 #   2. Add each reported task as `<task>: *fast`.
 #   3. Set _config_version to the image's version, which tests/run.sh also reports.

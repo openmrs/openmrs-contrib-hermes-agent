@@ -107,7 +107,7 @@ SSH as an unprivileged user. It has JDKs 8, 11, 17, and 21, Maven, Node with Yar
 - **Networks.** `workspaces` (internal: agents, workspaces, `github-token`) and `workspace-egress`
   (unrestricted internet). Workspaces can't reach LiteLLM or Postgres.
 - **Reset when idle.** After `WORKSPACE_IDLE_MINUTES` (default 180, set per agent in
-  `compose.yaml`) with no SSH session, the workspace kills all its user's processes and deletes
+  `compose.yml`) with no SSH session, the workspace kills all its user's processes and deletes
   their files. Only logged-in sessions count as activity, so a leftover process can't keep it
   alive. The Maven, npm, Yarn, and pnpm caches are kept, and shared by all workspaces except the
   reviewer's, which has its own.
@@ -178,7 +178,7 @@ if the diff looks safe, posts one COMMENT review, and marks the task done.
 
 ### Board pages
 
-Each agent `<name>` can have a board page (optional; the agent works without one, and `compose.yaml`
+Each agent `<name>` can have a board page (optional; the agent works without one, and `compose.yml`
 has none until you add it, see [Board page setup](#board-page-setup)): two services that share a
 network namespace.
 
@@ -363,7 +363,7 @@ Optional, per agent. Uses any OIDC provider; Keycloak is shown.
    start the page before this.
 5. **Its services:** `bin/admin agent compose default --board` prints the agent's block with its
    boards in `kanban-shared/` (`HERMES_KANBAN_HOME`), and the page's two blocks. Replace
-   `agent-default`'s block in `compose.yaml` with the first, and add the others under `services:`
+   `agent-default`'s block in `compose.yml` with the first, and add the others under `services:`
    (give each agent's page its own `--board-port`).
 6. **Existing boards** stay in the agent's home, where the agent no longer looks. To keep them, move
    them before restarting the agent: `docker compose stop agent-default`, then `docker compose run
@@ -427,7 +427,7 @@ both write servers), so each write key only needs its product's scopes:
 
 ### Host settings
 
-Read from the environment or a `.env` file next to `compose.yaml` (git-ignored). None are secrets.
+Read from the environment or a `.env` file next to `compose.yml` (git-ignored). None are secrets.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -462,7 +462,7 @@ bin/admin agent board [<name>] --revoke [--yes] # revoke the page's key, keeping
 bin/admin agent slack [<name>]                  # prompts; blank keeps current values
 bin/admin agent rotate [<name>] [--yes]         # new agent, workspace, and SSH keys; old keys revoked
 bin/admin agent delete [<name>] [--purge] [--yes]
-bin/admin agent compose <name>                  # agent-<name> and workspace-<name> blocks for compose.yaml
+bin/admin agent compose <name>                  # agent-<name> and workspace-<name> blocks for compose.yml
 bin/admin agent compose <name> --board [--board-port N]  # its board page's blocks (optional)
 bin/admin agent webhook [<name>] [--yes]        # new webhook secret, printed once (reviewer)
 
@@ -504,12 +504,12 @@ bin/admin onyx cleanup [--yes]                  # connectors and credentials a f
   spend, so `agent add` can bring it back. `--purge` also deletes its data, its board page's home,
   and both LiteLLM users.
 
-To add an agent: add the output of `bin/admin agent compose <name>` under `services:` in `compose.yaml`,
-write `hermes/souls/<name>.md`, run
-`bin/admin agent add <name> ...`, set up its Slack app (Setup step 6), then
-`docker compose up -d agent-<name>`. For its board page, see [Board page setup](#board-page-setup).
+To add an agent: add the output of `bin/admin agent compose <name>` under `services:` in `compose.yml`,
+write `hermes/souls/<name>.md`, run `bin/admin agent add <name> ...`, set up its Slack app (Setup
+step 6), then `docker compose up -d agent-<name>`. For its board page, see
+[Board page setup](#board-page-setup).
 
-To remove one: delete its blocks from `compose.yaml`, run `docker compose up -d --remove-orphans`,
+To remove one: delete its blocks from `compose.yml`, run `docker compose up -d --remove-orphans`,
 then `bin/admin agent delete <name> --purge` (or without `--purge` to keep its data), and delete its
 `SOUL.md` and Slack app.
 
@@ -524,7 +524,7 @@ keep it short. Hermes reads it when a session starts: use `/new` in Slack, or re
 
 ## Upgrading
 
-Images are pinned by tag and digest, in `compose.yaml` and the Dockerfiles. Change both, using the
+Images are pinned by tag and digest, in `compose.yml` and the Dockerfiles. Change both, using the
 digest of the tag's multi-platform index (`docker buildx imagetools inspect <image>:<tag>`), run
 `tests/run.sh`, then `docker compose build && docker compose up -d`.
 
@@ -557,7 +557,7 @@ GitHub Actions publishes images for `linux/amd64` and `linux/arm64` to Docker Hu
   version (e.g. `1.2.0-beta.1`). It runs the tests, publishes `:<version>` (and `:latest` for the
   newest stable), tags `v<version>`, and creates a GitHub Release listing merged pull requests.
 
-`compose.yaml` builds images locally; the published ones are for deployments that pull them.
+`compose.yml` builds images locally; the published ones are for deployments that pull them.
 
 ## Checking the setup
 
@@ -574,7 +574,7 @@ docker compose exec agent-default sh -c \
 ## Tests
 
 `tests/run.sh` checks the stack's security properties and the parts that depend on LiteLLM and
-Hermes internals; its header lists what it covers. Run it after changing any image, `compose.yaml`,
+Hermes internals; its header lists what it covers. Run it after changing any image, `compose.yml`,
 `litellm/`, `hermes/`, `admin/`, `github-token/`, or `workspace/`.
 
 ```sh

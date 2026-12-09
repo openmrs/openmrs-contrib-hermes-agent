@@ -1,7 +1,7 @@
 # Hermes plus SSH client settings for reaching the agent's workspace (see hermes/config.yaml). The
 # agent runs nothing itself; its terminal, file tools, and code execution run in the workspace.
 
-# Set by compose.yaml, pinned by tag and digest.
+# Set by compose.yml, pinned by tag and digest.
 ARG HERMES_IMAGE
 
 FROM ${HERMES_IMAGE}

@@ -1,4 +1,4 @@
-"""The front door of a board page (kanban-web-<name> in compose.yaml).
+"""The front door of a board page (kanban-web-<name> in compose.yml).
 
 It shares the board-<name> container's network namespace, whose Hermes dashboard (9119) and API server
 (8642) listen on 127.0.0.1 only, so every browser request goes through here. It passes on only what
