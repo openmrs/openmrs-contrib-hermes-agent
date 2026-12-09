@@ -120,10 +120,10 @@ SSH as an unprivileged user. It has JDKs 8, 11, 17, and 21, Maven, Node with Yar
 The `reviewer` agent reviews pull requests in `openmrs-esm-patient-chart`,
 `openmrs-esm-patient-management`, and `openmrs-core`. GitHub's `pull_request` webhook (opened,
 ready for review, or new commits; not drafts or bots) reaches a signed route on the agent. Once a PR
-has had no event for 15 minutes (or an hour after its first), the `github-review` plugin turns the
-newest event into a Kanban task. The Kanban dispatcher runs it as a separate Hermes process that
-checks the PR out in `workspace-reviewer`, builds and tests it (and opens its UI in a browser) if
-the diff looks safe, posts one COMMENT review, and marks the task done.
+has had no event for a configured period of time or if a maximum is hit, the `github-review` plugin 
+turns the newest event into a Kanban task. The Kanban dispatcher runs it as a separate Hermes process
+that checks the PR out in `workspace-reviewer`, builds and tests it (and opens its UI in a browser)
+if the diff looks safe, posts one COMMENT review, and marks the task done.
 
 - **Config and tools.** `hermes/reviewer/config.yaml` (read-only) turns off tool search, background
   review, and all MCP servers, and configures the Kanban dispatcher. The plugin and its `pr-review`
@@ -287,8 +287,6 @@ also installed on the reviewer's repositories (see [PR reviewer](#pr-reviewer)).
    "Pull request".
 3. **Start:** open port 8644 in the server's firewall, then
    `docker compose up -d agent-reviewer workspace-reviewer`.
-4. **Test:** open a PR in one of the reviewer's repositories and watch
-   `docker compose logs -f agent-reviewer`. Its task appears 15 minutes after the last event.
 
 ### Atlassian keys
 

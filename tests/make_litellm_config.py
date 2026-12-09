@@ -11,7 +11,6 @@ Changes from the real config:
   - onyx_search points at tests/fake_onyx.py instead of onyx-mcp.
   - each tier is copied, unmocked, as `cache-check-<tier>` against tests/fake_anthropic.py, to see
     what LiteLLM sends upstream.
-  - prompts are stored in spend logs, so the test can check what reached the model.
 
 <upstream.yaml>, if given, is the same except that fast / balanced / strong are not mocked but sent
 to tests/fake_anthropic.py, so a test can see what an agent sends to its model.
@@ -23,7 +22,6 @@ TIER_MODELS = ("FAST", "BALANCED", "STRONG")
 ATLASSIAN_URL = "url: http://mcp-atlassian:9000/mcp"
 ONYX_URL = "url: http://onyx-mcp:8090/"
 FAKE_ANTHROPIC = "http://fake-anthropic:8003"
-GENERAL_SETTINGS = "general_settings:\n"
 
 CLASSIFIER_MOCK = """model_list:
   - model_name: classifier-mock
@@ -85,10 +83,6 @@ def write(config: str, dest: str, source: str, upstream: bool) -> None:
     if config.count(ONYX_URL) != 1:
         sys.exit(f"{source}: expected an onyx_search MCP server with '{ONYX_URL}'")
     config = config.replace(ONYX_URL, "url: http://fake-onyx:8006/")
-
-    if config.count(GENERAL_SETTINGS) != 1:
-        sys.exit(f"{source}: expected exactly one 'general_settings:' line")
-    config = config.replace(GENERAL_SETTINGS, GENERAL_SETTINGS + "  store_prompts_in_spend_logs: true\n", 1)
 
     with open(dest, "w") as f:
         f.write(config)
