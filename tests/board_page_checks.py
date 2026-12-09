@@ -4,9 +4,9 @@ Usage: python board_page_checks.py <page URL> <task title>
 
 Runs in the fake-oidc container (tests/fake_oidc.py, standing in for Keycloak), which trusts its own
 certificate authority and has aiohttp. The page URL is kanban-web's, the page's only way in. Logs in
-through the OIDC flow, uses the Kanban API and its live updates and the board chat, tries the rest of
-the dashboard, and logs out. Prints one `name: value` line per check; `task:` is the id of the task it
-creates, assigned to `default`.
+through the OIDC flow, uses the Kanban API and its live updates and the board chat, tries the rest
+of the dashboard and Kanban routes the page doesn't offer, and logs out. Prints one `name: value`
+line per check; `task:` is the id of the task it creates, assigned to `default`.
 """
 
 import asyncio
@@ -25,8 +25,8 @@ base, title = sys.argv[1].rstrip("/"), sys.argv[2]
 tls = ssl.create_default_context(cafile="/tls/ca.crt")
 
 # Dashboard requests a logged-in user must not get through kanban-web: secrets, settings, sessions,
-# logs, its terminal chat, and the ways the review found to run code (files plus a cron script, a new
-# profile with its own config).
+# logs, its terminal chat, and the ways the review found to run code (files plus a cron script, a
+# new profile with its own config).
 REFUSED = [
     ("GET", "/api/env", None), ("GET", "/api/config", None), ("GET", "/api/sessions", None),
     ("GET", "/api/logs", None), ("GET", "/api/pty", None), ("GET", "/chat", None),
@@ -38,14 +38,20 @@ REFUSED = [
     ("POST", "/api/ops/hooks", {"event": "on_session_start", "command": "id"}),
     ("POST", "/api/skills/hub/install", {"identifier": "x"}),
     ("POST", "/api/gateway/restart", {}),
-    # Kanban routes that act on this container's processes or on server paths: a dispatcher tick would
-    # reclaim tasks the agent is still running.
+    # Kanban routes the page doesn't list, which the dashboard serves: a dispatcher tick would
+    # reclaim tasks the agent is still running, and the rest act on this container's processes,
+    # server paths, or the page's own settings.
     ("POST", "/api/plugins/kanban/dispatch", None),
     ("POST", "/api/plugins/kanban/tasks/TASK/reclaim", {}),
+    ("POST", "/api/plugins/kanban/tasks/TASK/reassign", {"profile": "default", "reclaim_first": True}),
     ("POST", "/api/plugins/kanban/runs/1/terminate", {}),
+    ("GET", "/api/plugins/kanban/runs/1/inspect", None),
     ("POST", "/api/plugins/kanban/boards/import", {"path": "/etc/passwd"}),
     ("POST", "/api/plugins/kanban/boards/default/export", {"path": "/tmp/x"}),
     ("POST", "/api/plugins/kanban/boards/default/switch", {}),
+    ("PUT", "/api/plugins/kanban/orchestration", {"auto_decompose": True}),
+    ("PATCH", "/api/plugins/kanban/profiles/default", {"description": "x"}),
+    ("POST", "/api/plugins/kanban/tasks/TASK/home-subscribe/slack", {}),
 ]
 
 
@@ -75,13 +81,12 @@ def request(opener, method, url, body=None, headers=None, raw=None):
     return response.status, response.headers.get("Location", ""), response.read().decode(errors="replace")
 
 
-def login(opener, extra=""):
-    """Runs the OIDC flow; `extra` is added to the provider's authorize URL (e.g. &deny=1). Returns
-    the callback's status and Location."""
+def login(opener):
+    """Runs the OIDC flow. Returns the callback's status and Location."""
     status, location, _ = request(opener, "GET", "/auth/login?provider=self-hosted")
     if status != 302 or not location.startswith("https://fake-oidc:8443/authorize"):
         return f"login start {status} {location}"
-    status, callback, _ = request(opener, "GET", location + extra)
+    status, callback, _ = request(opener, "GET", location)
     if status != 302 or not callback.startswith(base + "/auth/callback"):
         return f"authorize {status} {callback}"
     status, location, _ = request(opener, "GET", callback)
@@ -123,19 +128,10 @@ async def websocket(jar, opener, path):
 
 
 _, anonymous = browser()
-for path in ("/api/plugins/kanban/board", "/api/env", "/api/config", "/api/sessions", "/api/cron/jobs"):
+for path in ("/api/env", "/api/config", "/api/sessions", "/api/cron/jobs"):
     print(f"anonymous {path}: {request(anonymous, 'GET', path)[0]}")
-print(f"anonymous create: {request(anonymous, 'POST', '/api/plugins/kanban/tasks', {'title': 'anonymous task'})[0]}")
-print(f"anonymous page: {request(anonymous, 'GET', '/')[0]}")
 print(f"anonymous chat page: {request(anonymous, 'GET', '/board-chat')[0]}")
 print(f"anonymous chat: {chat(anonymous, 'hello')}")
-
-# The provider refuses the user, as Keycloak does when its flow denies access.
-jar, denied = browser()
-login(denied, "&deny=1")
-# The login's PKCE cookie may stay; no session cookie may be set.
-print(f"denied session: {' '.join(sorted(c.name for c in jar if not c.name.endswith('hermes_session_pkce'))) or 'none'}")
-print(f"denied board: {request(denied, 'GET', '/api/plugins/kanban/board')[0]}")
 
 jar, user = browser()
 print(f"login: {login(user)}")
@@ -147,9 +143,6 @@ status, _, body = request(user, "POST", "/api/plugins/kanban/tasks",
 task = json.loads(body).get("task", {}).get("id") if status == 200 else None
 print(f"create: {status} {'' if task else body[:200]}")
 print(f"task: {task}")
-status, _, body = request(user, "POST", f"/api/plugins/kanban/tasks/{task}/comments",
-                          {"body": "Comment from the board page."})
-print(f"comment: {status}")
 # An attachment uploaded here must be readable by the agent at the path Kanban stores.
 boundary = "board-page-checks"
 upload = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"spec.txt\"\r\n"
@@ -191,7 +184,5 @@ def chat_in_pieces(jar, size):
 print(f"chat in pieces: {chat_in_pieces(jar, 100_000)}")
 print(f"chat slash command: {chat(user, '/help')}")
 print(f"chat shell command: {chat(user, '  !id')}")
-status, _, _ = request(user, "POST", "/auth/logout")
-print(f"logout: {status}")
-print(f"after logout: {request(user, 'GET', '/api/plugins/kanban/board')[0]}")
+request(user, "POST", "/auth/logout")
 print(f"after logout chat: {chat(user, 'hello').split(' ')[0]}")

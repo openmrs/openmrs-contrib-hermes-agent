@@ -6,8 +6,7 @@ run.sh generates (the board's dashboard only accepts an https issuer), on port 8
   GET  /jwks                                the signing key
   GET  /authorize                           logs in at once as `login_hint` (default board-user) and
                                             redirects back with a code, as Keycloak would after a
-                                            successful login; `deny=1` answers access_denied instead,
-                                            as a Keycloak flow with "Deny Access" does
+                                            successful login
   POST /token                               authorization_code (PKCE S256 checked) and refresh_token
 Logs one line per token issued, so run.sh can count logins.
 """
@@ -81,14 +80,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send(200, {"keys": [public_jwk]})
         elif url.path == "/authorize":
             redirect_uri = query.get("redirect_uri", "")
-            params = {"state": query.get("state", "")}
-            if query.get("deny") == "1":
-                params["error"] = "access_denied"
-            else:
-                code = secrets.token_urlsafe(16)
-                codes[code] = (query.get("client_id", ""), redirect_uri, query.get("code_challenge", ""),
-                               query.get("login_hint") or "board-user")
-                params["code"] = code
+            code = secrets.token_urlsafe(16)
+            codes[code] = (query.get("client_id", ""), redirect_uri, query.get("code_challenge", ""),
+                           query.get("login_hint") or "board-user")
+            params = {"state": query.get("state", ""), "code": code}
             self.send(302, headers={"Location": f"{redirect_uri}?{urllib.parse.urlencode(params)}"})
         else:
             self.send(404, {"error": "not_found"})

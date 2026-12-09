@@ -101,22 +101,21 @@ x-hermes-agent: &hermes-agent
     HERMES_GID: ${HERMES_GID:-10000}
     # Hermes' file tools only write under this path; they run in the workspace, hence its /work.
     HERMES_WRITE_SAFE_ROOT: /work
-    # The agent's Kanban boards, in its home; its board page (board-<name>) mounts this directory and
-    # nothing else of the agent's.
-    HERMES_KANBAN_HOME: /opt/data/kanban-shared
-    # Kanban tasks' scratch directories. A task's commands run in its directory over SSH, so it must be
-    # a path the workspace can create too (see SOUL.md), unlike the default, inside the agent's home.
+    # Kanban tasks' scratch directories. A task's commands run in its directory over SSH, so it must
+    # be a path the workspace can create too (see SOUL.md), unlike the default in the agent's home.
     HERMES_KANBAN_WORKSPACES_ROOT: /work/kanban
 
 # Each agent's board page: Hermes' web dashboard and API server (hermes/board.yaml), behind its own
-# proxy, kanban-web-<name> (board-web/board_web.py), which shares its network namespace. Both listen on
-# 127.0.0.1 only, so every request goes through the proxy, which passes on only logging in and out,
-# the Kanban tab, and a chat page whose messages go to the API server's chat completions (no shell or
-# slash commands). The OIDC provider (e.g. Keycloak) decides who may log in. The page shares only the
-# agent's boards (<agent home>/kanban-shared) and holds only its own LiteLLM key (`fast` and read-only
-# MCP servers), from `bin/admin agent board <name>`. Its gateway serves no messaging platform and runs
-# no Kanban dispatcher: only the agent runs tasks. Optional: add an agent's page with `bin/admin agent
-# compose <name> --board` (see README.md, "Board page setup"); the agent works without one.
+# proxy, kanban-web-<name> (board-web/board_web.py), which shares its network namespace. Both listen
+# on 127.0.0.1 only, so every request goes through the proxy, which passes on only logging in and
+# out, the Kanban tab, and a chat page whose messages go to the API server's chat completions (no
+# shell or slash commands). The OIDC provider (e.g. Keycloak) decides who may log in. The page
+# shares only the agent's boards (<agent home>/kanban-shared) and holds only its own LiteLLM key
+# (`fast` and read-only MCP servers), from `bin/admin agent board <name>`. Its gateway serves no
+# messaging platform and runs no Kanban dispatcher: only the agent runs tasks. Optional: add an
+# agent's page with `bin/admin agent compose <name> --board` (see README.md, "Board page setup"),
+# which also moves the agent's boards to <agent home>/kanban-shared (HERMES_KANBAN_HOME); the agent
+# works without one.
 x-hermes-board: &hermes-board
   <<: *hermes-image
   restart: unless-stopped
@@ -140,7 +139,7 @@ x-hermes-board: &hermes-board
     API_SERVER_HOST: 127.0.0.1
     # The same path as in the agent, since Kanban stores absolute paths (e.g. attachments').
     HERMES_KANBAN_HOME: /opt/data/kanban-shared
-    # The OIDC provider, from ./.env (see README.md). Without an issuer the dashboard refuses to start.
+    # The OIDC provider, from ./.env (see README.md). Without an issuer the dashboard won't start.
     HERMES_DASHBOARD_OIDC_ISSUER: ${BOARD_OIDC_ISSUER:-}
     HERMES_DASHBOARD_OIDC_CLIENT_ID: ${BOARD_OIDC_CLIENT_ID:-hermes-board}
 
@@ -465,18 +464,18 @@ services:
   #   agent-<name>      its own agents-data subdirectory, SOUL.md (identity prompt), and the shared
   #                     hermes/config.yaml
   #   workspace-<name>  its own workspace-config subdirectory and the shared caches
-  #   board-<name>      its board page: its own board-homes
-  #                     subdirectory, the agent's kanban-shared directory, and the shared
-  #                     hermes/board.yaml and hermes/souls/board.md
+  #   board-<name>      its board page: its own board-homes subdirectory, the agent's kanban-shared
+  #                     directory, and the shared hermes/board.yaml and hermes/souls/board.md
   #   kanban-web-<name> the board page's proxy, in its network namespace: board-web/ and the API
   #                     server's key (its board-homes subdirectory's web/)
   # SOUL.md, config.yaml, and .env are read-only so the agent can't rewrite its instructions, where
   # its requests go, or its key. admin writes .env through the whole volume; changes apply on agent
   # restart. Restarting a workspace restarts its agent, so it forgets directories the reset removed.
-  # To add an agent: append `bin/admin agent compose <name>` output here, write hermes/souls/<name>.md,
-  # then run `bin/admin agent add <name>` (required before the agent can start). To give an agent a
-  # board page, run `bin/admin agent board <name>`, then append `bin/admin agent compose <name> --board`
-  # output here. The agent doesn't need its board page.
+  # To add an agent: append `bin/admin agent compose <name>` output here, write
+  # hermes/souls/<name>.md, then run `bin/admin agent add <name>` (required before the agent can
+  # start). To give an agent a board page, run `bin/admin agent board <name>`, then put `bin/admin
+  # agent compose <name> --board` output here in place of its agent block (see README.md). The agent
+  # doesn't need a board page.
   agent-default:
     <<: *hermes-agent
     depends_on:
@@ -618,10 +617,10 @@ volumes:
   # Per agent: its workspace's SSH keys and LiteLLM key, written by admin. Each workspace mounts
   # only its own; agents mount none of it.
   workspace-config: {}
-  # Per agent: its Hermes home, including .env. Only admin mounts the whole volume. Its kanban-shared
-  # subdirectory (the agent's boards) is also mounted by the agent's board page.
+  # Per agent: its Hermes home, including .env. Only admin mounts the whole volume. An agent's board
+  # page, if it has one, also mounts its kanban-shared subdirectory (the agent's boards).
   agents-data: {}
   # Per agent: its board page's Hermes home (chat sessions, logs), .env (its LiteLLM and API server
-  # keys), and web/ (the API server key, for kanban-web), written by admin. Only admin mounts the whole
-  # volume.
+  # keys), and web/ (the API server key, for kanban-web), written by admin. Only admin mounts the
+  # whole volume.
   board-homes: {}

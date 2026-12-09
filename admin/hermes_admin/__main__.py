@@ -23,9 +23,10 @@ from .messages import (BOARD_EDIT_HINT, BOARD_HINT, BOARD_REVOKED, DELETED, EDIT
 from .onyx import (DEFAULT_ONYX_BUDGET, DEFAULT_REFRESH_HOURS, SOURCE_TYPES, Onyx, OnyxError, OnyxSettings,
                    SourceType, format_errors, source_settings)
 
-# The agent-<name> and workspace-<name> services for compose.yaml. tests/run.sh checks that
-# compose.yaml has this output for `default` and that the output passes the compose isolation checks.
-COMPOSE_SERVICE = """\
+# The agent-<name> service for compose.yaml; {environment} is empty, or BOARD_AGENT_ENVIRONMENT for
+# an agent with a board page. tests/run.sh checks that compose.yaml has `agent compose default`'s
+# output and that the output passes the compose isolation checks.
+COMPOSE_AGENT = """\
   agent-{name}:
     <<: *hermes-agent
     depends_on:
@@ -34,7 +35,7 @@ COMPOSE_SERVICE = """\
       workspace-{name}:
         condition: service_healthy
         restart: true
-    volumes:
+{environment}    volumes:
       - type: volume
         source: agents-data
         target: /opt/data
@@ -49,6 +50,17 @@ COMPOSE_SERVICE = """\
       - ./hermes/souls/{name}.md:/opt/data/SOUL.md:ro
       - ./hermes/config.yaml:/opt/data/config.yaml:ro
 
+"""
+
+# An agent with a board page keeps its Kanban boards in its home's kanban-shared/, the only part of
+# its home the page mounts, rather than in the home itself (Hermes' default).
+BOARD_AGENT_ENVIRONMENT = """\
+    environment:
+      <<: *hermes-agent-environment
+      HERMES_KANBAN_HOME: /opt/data/kanban-shared
+"""
+
+COMPOSE_WORKSPACE = """\
   workspace-{name}:
     <<: *workspace
     environment:
@@ -68,19 +80,20 @@ COMPOSE_SERVICE = """\
 
 """
 
-# The board-<name> and kanban-web-<name> services, for an agent with a board page (optional). tests/run.sh
-# runs its stack with this output for `default` added, and checks it passes the isolation checks. {var}
-# is the name for host settings (BOARD_<VAR>_URL), {port} the board page's default host port.
+# The board-<name> and kanban-web-<name> services, for an agent with a board page (optional).
+# tests/run.sh runs its stack with `agent compose default --board`'s output in place of
+# agent-default, and checks it passes the isolation checks. {var} is the name for host settings
+# (BOARD_<VAR>_URL), {port} the board page's default host port.
 COMPOSE_BOARD = """\
   board-{name}:
     <<: *hermes-board
     environment:
       <<: *board-environment
-      # The page's address as users reach it, e.g. https://board.example.org; its /auth/callback must be
-      # a redirect URI of the OIDC client. A loopback address turns off the login, so kanban-web refuses
-      # every request until this is set.
+      # The page's address as users reach it, e.g. https://board.example.org; its /auth/callback
+      # must be a redirect URI of the OIDC client. A loopback address turns off the login, so
+      # kanban-web refuses every request until this is set.
       HERMES_DASHBOARD_PUBLIC_URL: ${{BOARD_{var}_URL:-http://127.0.0.1:{port}}}
-    # kanban-web-{name}'s port, published from this namespace. Host-only; put a TLS reverse proxy in front.
+    # kanban-web-{name}'s port, published from this namespace. Host-only; put a TLS proxy in front.
     ports:
       - "127.0.0.1:${{BOARD_{var}_PORT:-{port}}}:8080"
     volumes:
@@ -131,9 +144,20 @@ For a board page (optional): agent compose {name} --board"""
 COMPOSE_BOARD_STEPS = """\
 Next steps:
   1. docker compose run --rm admin agent board {name}  (if not done yet; the page can't start without it)
-  2. Add the blocks above under `services:` in compose.yaml.
+  2. Replace agent-{name}'s block in compose.yaml with the first block above (it moves the agent's Kanban
+     boards to kanban-shared/; to keep existing ones, see README.md, "Board page setup"), and add the
+     other two under `services:`.
   3. Set BOARD_{var}_URL (and BOARD_{var}_PORT if {port} is taken) and the BOARD_OIDC_* settings in ./.env.
-  4. docker compose up -d board-{name} kanban-web-{name}"""
+  4. docker compose up -d agent-{name} board-{name} kanban-web-{name}"""
+
+
+def compose_blocks(name: str, board: bool = False, port: int = 9119) -> str:
+    """`agent compose`'s output: the agent's and its workspace's blocks, or with `board`, the agent's
+    block for a board page and the page's blocks."""
+    fields = {"name": name, "var": name.upper().replace("-", "_"), "port": port}
+    if board:
+        return COMPOSE_AGENT.format(environment=BOARD_AGENT_ENVIRONMENT, **fields) + COMPOSE_BOARD.format(**fields)
+    return COMPOSE_AGENT.format(environment="", **fields) + COMPOSE_WORKSPACE.format(**fields)
 
 CANCELLED = "Cancelled (use --yes to skip confirmation)."
 
@@ -312,10 +336,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"monthly spend limit in USD (default: unchanged, or {DEFAULT_BOARD_BUDGET:g} for a new page)")
     p.add_argument("--revoke", action="store_true", help="revoke the page's key, keeping the boards and chats")
     p.add_argument("--yes", action="store_true", help=no_confirm + " (with --revoke)")
-    p = sub.add_parser("compose", help="print the agent's service blocks for compose.yaml (or its board page's)")
+    p = sub.add_parser("compose", help="print the agent's service blocks for compose.yaml (or for its board page)")
     p.add_argument("name")
     p.add_argument("--board", action="store_true",
-                   help="print the board page's blocks instead (optional; set it up with `agent board` first)")
+                   help="print the agent's block for a board page and the page's blocks instead (optional; set "
+                        "it up with `agent board` first)")
     p.add_argument("--board-port", type=int, default=9119,
                    help="with --board, the page's default host port (default: 9119; each page needs its own)")
     p = sub.add_parser("servers", help="list MCP servers agents can be granted")
@@ -401,7 +426,7 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
         if not 1 <= args.board_port <= 65535:
             raise AgentError(f"invalid port {args.board_port}")
         fields = {"name": name, "var": name.upper().replace("-", "_"), "port": args.board_port}
-        print((COMPOSE_BOARD if args.board else COMPOSE_SERVICE).format(**fields), end="")
+        print(compose_blocks(name, args.board, args.board_port), end="")
         print((COMPOSE_BOARD_STEPS if args.board else COMPOSE_STEPS).format(**fields), file=sys.stderr)
         return 0
 

@@ -1,5 +1,5 @@
-# Configuration of every agent's board page (board-<name> in compose.yaml): Hermes' web dashboard, for
-# the agent's Kanban boards, and its API server, for the board chat (/board-chat, served by
+# Configuration of every agent's board page (board-<name> in compose.yaml): Hermes' web dashboard,
+# for the agent's Kanban boards, and its API server, for the board chat (/board-chat, served by
 # kanban-web-<name>). Shared by every board page and mounted read-only. Changes apply on restart.
 
 # Keep at the compose.yaml image's version, as in hermes/config.yaml.
@@ -47,11 +47,10 @@ auxiliary:
   tts_audio_tags: *fast
   voice_chat: *fast
 
-# The board chat's tools (the API server's): the Kanban tools (reading and changing the boards, as the
-# page's users can anyway) and the MCP servers below. Everything else is off; disabled_toolsets wins
-# over any other selection, and the chat refuses tools it wasn't given, also through tool_call. The
-# dashboard's own terminal chat (`cli`), which also runs shell commands, isn't reachable: kanban-web
-# refuses it.
+# The board chat's tools (the API server's): the Kanban tools (reading and changing the boards, as
+# the page's users can anyway) and the MCP servers below. Everything else is off; disabled_toolsets
+# wins over any other selection. The dashboard's own terminal chat (`cli`), which also runs shell
+# commands, isn't reachable: kanban-web refuses it.
 platform_toolsets:
   api_server: [kanban]
   cli: [kanban, clarify]
@@ -72,9 +71,9 @@ sessions:
   auto_prune: true
   retention_days: 30
 
-# Read-only servers only. The page's key is granted at most these (`bin/admin agent board --mcp`); an
-# ungranted one fails to connect. `trust: untrusted` makes any tool not annotated read-only ask for
-# approval, which the board chat can't give, so such a tool is refused.
+# Read-only servers only. The page's key is granted at most these (`bin/admin agent board --mcp`);
+# an ungranted one fails to connect. `trust: untrusted` makes any tool not annotated read-only ask
+# for approval, which the board chat can't give, so such a tool is refused.
 mcp_servers:
   atlassian_read:
     url: http://litellm:4000/mcp/atlassian_read
@@ -90,8 +89,8 @@ mcp_servers:
       x-litellm-api-key: "Bearer ${LITELLM_API_KEY}"
 
 # The page never runs tasks: its gateway has no dispatcher, and dispatch_profiles (empty: claim
-# nothing) also stops the dashboard's "Nudge dispatcher" button from starting workers here. The agent
-# runs them. No notifications either: the page has no messaging platform.
+# nothing) also stops the dashboard's "Nudge dispatcher" button from starting workers here. The
+# agent runs them. No notifications either: the page has no messaging platform.
 kanban:
   dispatch_in_gateway: false
   dispatch_profiles: []

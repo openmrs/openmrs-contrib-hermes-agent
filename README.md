@@ -6,9 +6,10 @@ providers and MCP integrations such as Jira and Confluence); each agent holds on
 and its own Slack tokens. Everything an agent runs (its terminal, file tools, and code execution)
 runs in its own workspace container, which holds none of those. A `github-token` service hands out
 short-lived GitHub App tokens, and an on-demand admin container manages agents. A `reviewer` agent
-reviews pull requests that GitHub's webhook reports (see [PR reviewer](#pr-reviewer)). Optionally, each
-agent has a *board page*: Hermes' web dashboard behind your OIDC provider (e.g. Keycloak), where
-administrators give the agent work as Kanban tasks and follow its progress (see [Board pages](#board-pages)).
+reviews pull requests that GitHub's webhook reports (see [PR reviewer](#pr-reviewer)).
+Optionally, each agent has a *board page*: Hermes' web dashboard behind your OIDC provider (e.g.
+Keycloak), where administrators give the agent work as Kanban tasks and follow its progress (see
+[Board pages](#board-pages)).
 
 ```
                     agents network (internet egress)
@@ -186,8 +187,8 @@ network namespace.
   tasks, and Hermes' API server, for the board chat.
 - `kanban-web-<name>` (`board-web/board_web.py`): the page's only way in.
 
-The agent's own gateway runs the tasks assigned to it (`default`), each as a worker: a separate Hermes
-run whose tools run in its workspace like any other.
+The agent's own gateway runs the tasks assigned to it (`default`), each as a worker: a separate
+Hermes run whose tools run in its workspace like any other.
 
 - **Your OIDC provider decides who logs in.** OIDC (`BOARD_OIDC_ISSUER`, a public PKCE client) is
   the dashboard's only login. Restrict the client to the same people as `SLACK_ALLOWED_USERS` in the
@@ -197,18 +198,19 @@ run whose tools run in its workspace like any other.
   much of it (its terminal chat, cron jobs, files, profiles, settings, hooks) can run commands or
   read secrets. So the dashboard and API server listen on `127.0.0.1` in the page's namespace, and
   `kanban-web` passes on only logging in and out, the app's files and start-up reads, and the Kanban
-  API and its live updates; everything else is refused, as are paths with dot segments or encoded
-  slashes. Of the Kanban API, it refuses what acts on the page's own container or on server paths:
-  the dispatcher button (a tick there would reclaim tasks the agent is still running), reclaiming or
-  terminating a run, exporting or importing a board, and switching the shared current board. It
-  replaces the browser's forwarding headers, so the dashboard's audit log records real addresses. It refuses everything while the dashboard doesn't require a login (e.g. its public URL is
-  still a loopback one).
+  API and its live updates, each by method and path; everything else is refused, including routes a
+  later Hermes adds, as are paths with dot segments or encoded slashes. The Kanban routes it doesn't
+  pass on act on the page's own container, on server paths, or on the page's settings: the
+  dispatcher button (a tick there would reclaim tasks the agent is still running), reclaiming,
+  reassigning, terminating or inspecting a run, exporting, importing or switching boards, profile
+  and orchestration settings, and home-channel subscriptions. It replaces the browser's forwarding
+  headers, so the dashboard's audit log records real addresses. It refuses everything while the
+  dashboard doesn't require a login (e.g. its public URL is still a loopback one).
 - **The board chat** (`/board-chat`) sends a logged-in user's messages to the API server's chat
   completions, adding the API server's key itself. The chat runs a plain agent turn with the Kanban
   tools and the granted read-only MCP servers: no shell, files, code, web, delegation, schedules,
-  memory, or skills, and a model that asks for another tool is refused, also through `tool_call`.
-  `kanban-web` refuses messages starting with `/` or `!` (commands), and roles other than user and
-  assistant.
+  memory, or skills. `kanban-web` refuses messages starting with `/` or `!` (commands), and roles
+  other than user and assistant.
 - **Its users direct the agent.** Workers read a task's title, body, and comments as instructions,
   as Slack requests are; `SOUL.md` tells the agent so. Tasks also accept per-task settings Slack
   requests don't, such as a model override; workers still use the agent's key and budget.
@@ -216,17 +218,19 @@ run whose tools run in its workspace like any other.
   read-only MCP servers `atlassian_read` and `onyx_search` (`BOARD_MCP_SERVERS` in
   `admin/hermes_admin/agents.py`), with its own monthly budget ($50 default) on the LiteLLM user
   `hermes-board-<name>`, and its API server's key. It can't get GitHub tokens (no `/key/info`).
-- **It shares only the agent's boards**, `<agent home>/kanban-shared` (`HERMES_KANBAN_HOME`, mounted at
-  the same path in both, since Kanban stores absolute paths), not the agent's `.env`, SSH key,
-  sessions, or memories. Attachments work both ways, but a worker's file tools run in its workspace,
-  which can't open them, so put what a task needs in its body or comments. Its `config.yaml` (`hermes/board.yaml`) and `SOUL.md`
-  (`hermes/souls/board.md`) are read-only.
-- **It never runs tasks.** Its gateway has no dispatcher, and `kanban.dispatch_profiles: []` would also
-  stop a dispatcher tick from starting a worker in the page's container.
-- **Networks.** `boards` (internal: board pages and `litellm`) and `boards-egress` (the host port and
-  the OIDC provider). Pages can't reach agents, workspaces, `github-token`, `mcp-atlassian`, or Postgres.
-  `kanban-web` passes on the browser's `X-Forwarded-Proto`, which the dashboard trusts over loopback:
-  behind an HTTPS proxy on the host, cookies are `Secure`.
+- **It shares only the agent's boards**, `<agent home>/kanban-shared`, not the agent's `.env`, SSH
+  key, sessions, or memories. Hermes keeps an agent's boards in its home itself unless
+  `HERMES_KANBAN_HOME` says otherwise, so an agent with a page sets it to that directory, mounted at
+  the same path in both, since Kanban stores absolute paths. Attachments work both ways, but a
+  worker's file tools run in its workspace, which can't open them, so put what a task needs in its
+  body or comments. Its `config.yaml` (`hermes/board.yaml`) and `SOUL.md` (`hermes/souls/board.md`)
+  are read-only.
+- **It never runs tasks.** Its gateway has no dispatcher, and `kanban.dispatch_profiles: []` would
+  also stop a dispatcher tick from starting a worker in the page's container.
+- **Networks.** `boards` (internal: board pages and `litellm`) and `boards-egress` (the host port
+  and the OIDC provider). Pages can't reach agents, workspaces, `github-token`, `mcp-atlassian`, or
+  Postgres. `kanban-web` passes on the browser's `X-Forwarded-Proto`, which the dashboard trusts
+  over loopback: behind an HTTPS proxy on the host, cookies are `Secure`.
 - **Worker limits.** Workers can't answer Slack approvals, so their Jira and Confluence writes are
   refused (they block the task instead, saying what they'd change). At most two tasks run at once
   (`kanban.max_in_progress`), each capped like any run. Triage cards wait for an administrator
@@ -241,7 +245,8 @@ run whose tools run in its workspace like any other.
   only once the session has ended (`sessions` in `hermes/config.yaml`). Slack sessions don't end
   when idle or when the agent restarts, so most are kept indefinitely.
 - **Kanban** keeps tasks, comments, runs, and their events until a task is deleted (archiving keeps
-  them), in `<agent home>/kanban-shared`. A board page's own chat sessions are deleted like agents'.
+  them), in the agent's home (`kanban.db` and `kanban/`), or its `kanban-shared/` if it has a board
+  page. A board page's own chat sessions are deleted like agents'.
 - **Container logs** are capped at 30 MB per container.
 
 ## Prerequisites
@@ -339,32 +344,39 @@ LiteLLM's admin UI is at http://127.0.0.1:4000/ui (host-only); log in with the m
 
 Optional, per agent. Uses any OIDC provider; Keycloak is shown.
 
-1. **OIDC client.** Create a client, e.g. `hermes-board`: OpenID Connect, standard flow (authorization
-   code) only, client authentication off (public; Hermes uses PKCE S256), and as valid redirect URI
-   the page's address plus `/auth/callback`, e.g. `https://board.example.org/auth/callback`. Turn off
-   direct access grants.
+1. **OIDC client.** Create a client, e.g. `hermes-board`: OpenID Connect, standard flow
+   (authorization code) only, client authentication off (public; Hermes uses PKCE S256), and as
+   valid redirect URI the page's address plus `/auth/callback`, e.g.
+   `https://board.example.org/auth/callback`. Turn off direct access grants.
 2. **Who may log in.** By default every user in the realm can log in to every client, so restrict
    this one, e.g. with a client role (`hermes-board`) granted to a group of the same people as
    `SLACK_ALLOWED_USERS`: copy the browser flow, add a conditional sub-flow with "Condition - user
-   role" (that role, negated) followed by "Deny access", and set the copy as the client's browser flow
-   override. Check that a user without the role is refused. To remove someone, take the role away and
-   sign out their sessions.
+   role" (that role, negated) followed by "Deny access", and set the copy as the client's browser
+   flow override. Check that a user without the role is refused. To remove someone, take the role
+   away and sign out their sessions.
 3. **Host settings** in `./.env`: `BOARD_OIDC_ISSUER` (the realm, e.g.
    `https://keycloak.example.org/realms/openmrs`), `BOARD_OIDC_CLIENT_ID` if not `hermes-board`, and
    per agent `BOARD_<NAME>_URL` (e.g. `BOARD_DEFAULT_URL=https://board.example.org`) and, if 9119 is
    taken, `BOARD_<NAME>_PORT`. `<NAME>` is the agent's name in capitals, dashes as underscores.
-4. **The page's keys and directories:** `bin/admin agent board default --mcp atlassian_read,onyx_search`
-   (or no `--mcp`). Compose can't start the page before this.
-5. **Its services:** add the output of `bin/admin agent compose default --board` under `services:` in
-   `compose.yaml` (give each agent's page its own `--board-port`).
-6. **Start it:** `docker compose up -d board-default kanban-web-default`, then point an HTTPS reverse
-   proxy on the host at `http://127.0.0.1:9119`, passing the original `Host` and setting
-   `X-Forwarded-Proto: https`. Until the dashboard requires a login (OIDC settings and a non-loopback
-   `BOARD_<NAME>_URL`), `kanban-web` answers every request with 503.
+4. **The page's keys and directories:**
+   `bin/admin agent board default --mcp atlassian_read,onyx_search` (or no `--mcp`). Compose can't
+   start the page before this.
+5. **Its services:** `bin/admin agent compose default --board` prints the agent's block with its
+   boards in `kanban-shared/` (`HERMES_KANBAN_HOME`), and the page's two blocks. Replace
+   `agent-default`'s block in `compose.yaml` with the first, and add the others under `services:`
+   (give each agent's page its own `--board-port`).
+6. **Existing boards** stay in the agent's home, where the agent no longer looks. To keep them, move
+   them before restarting the agent: `docker compose stop agent-default`, then `docker compose run
+   --rm --entrypoint sh admin -c 'cd /agents/default && mv kanban.db* kanban kanban-shared/'`.
+   Attachments uploaded before the move keep their old recorded path, so workers can't find them.
+7. **Start it:** `docker compose up -d agent-default board-default kanban-web-default`, then point
+   an HTTPS reverse proxy on the host at `http://127.0.0.1:9119`, passing the original `Host` and
+   setting `X-Forwarded-Proto: https`. Until the dashboard requires a login (OIDC settings and a
+   non-loopback `BOARD_<NAME>_URL`), `kanban-web` answers every request with 503.
 
-Open `/kanban` for the board and `/board-chat` for the chat; the dashboard's other pages are refused.
-Assign tasks to `default` (the agent). A task's commands run in the agent's workspace, so leave its
-workspace as scratch or use a directory under `/work` there.
+Open `/kanban` for the board and `/board-chat` for the chat; the dashboard's other pages are
+refused. Assign tasks to `default` (the agent). A task's commands run in the agent's workspace, so
+leave its workspace as scratch or use a directory under `/work` there.
 
 ### PR reviewer setup
 
@@ -445,8 +457,8 @@ bin/admin agent add <name> --mcp a,b [--github x,y] [--budget USD] [--slack]
 bin/admin agent edit [<name>] --mcp a,b         # or --no-mcp; immediate
 bin/admin agent edit [<name>] --github x,y      # or --no-github; within a minute
 bin/admin agent edit [<name>] --budget USD      # immediate
-bin/admin agent board [<name>] [--mcp a,b | --no-mcp] [--budget USD]  # board page key; changes immediate
-bin/admin agent board [<name>] --revoke [--yes] # revoke the board page's key, keeping boards and chats
+bin/admin agent board [<name>] [--mcp a,b | --no-mcp] [--budget USD]  # page key; immediate
+bin/admin agent board [<name>] --revoke [--yes] # revoke the page's key, keeping boards and chats
 bin/admin agent slack [<name>]                  # prompts; blank keeps current values
 bin/admin agent rotate [<name>] [--yes]         # new agent, workspace, and SSH keys; old keys revoked
 bin/admin agent delete [<name>] [--purge] [--yes]
@@ -483,14 +495,14 @@ bin/admin onyx cleanup [--yes]                  # connectors and credentials a f
   `SLACK_*=...` lines on stdin (`agent add <name> --from-stdin`, `agent slack <name> --from-stdin`); Onyx
   source settings likewise (`onyx add ... --from-stdin`, `onyx edit <name> --from-stdin`).
 - **Restarts:** Slack changes need `docker compose restart agent-<name>`; `agent rotate`
-  needs `docker compose restart workspace-<name> agent-<name>`, plus `board-<name> kanban-web-<name>`
-  if the agent has a board page; a new board page needs `docker compose up -d --force-recreate
-  board-<name> kanban-web-<name>`. Admin has
-  no Docker socket to do it.
+  needs `docker compose restart workspace-<name> agent-<name>`, plus `board-<name>
+  kanban-web-<name>` if the agent has a board page; a new board page key needs
+  `docker compose up -d --force-recreate board-<name> kanban-web-<name>`. Admin has no Docker
+  socket to do it.
 - **`agent delete`** revokes the keys (including its board page's) and removes the agent's secrets
   (`.env` values, SSH key, workspace config) but keeps its sessions, memories, skills, boards, and
-  spend, so `agent add` can bring it back. `--purge` also deletes its data, its board page's home, and
-  both LiteLLM users.
+  spend, so `agent add` can bring it back. `--purge` also deletes its data, its board page's home,
+  and both LiteLLM users.
 
 To add an agent: add the output of `bin/admin agent compose <name>` under `services:` in `compose.yaml`,
 write `hermes/souls/<name>.md`, run
@@ -570,6 +582,6 @@ tests/run.sh                          # uses "docker compose"
 COMPOSE=docker-compose tests/run.sh   # e.g. with Podman
 ```
 
-It uses fake credentials and fake model, Jev, Atlassian, Anthropic, GitHub, and OIDC endpoints, runs as a
-separate Compose project that cleans up after itself, and takes about 5 minutes. CI runs it on every
-pull request and push to `main` that changes more than `README.md`.
+It uses fake credentials and fake model, Jev, Atlassian, Anthropic, GitHub, and OIDC endpoints, runs
+as a separate Compose project that cleans up after itself, and takes about 5 minutes. CI runs it on
+every pull request and push to `main` that changes more than `README.md`.

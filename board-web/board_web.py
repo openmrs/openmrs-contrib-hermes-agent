@@ -33,8 +33,8 @@ KEY_FILE = Path(os.environ.get("BOARD_API_KEY_FILE", "/run/board-web/api-server-
 CHAT_PAGE = Path(__file__).with_name("chat.html")
 PORT = int(os.environ.get("BOARD_WEB_PORT", "8080"))
 
-# GET (and HEAD) only: the app's pages and files, the login flow, and the reads the app makes on start.
-# Not /api/config: it holds the page's key, expanded in its MCP servers' headers.
+# GET (and HEAD) only: the app's pages and files, the login flow, and the reads the app makes on
+# start. Not /api/config: it holds the page's key, expanded in its MCP servers' headers.
 GET_PATHS = {
     "/", "/kanban", "/login", "/favicon.ico", "/auth/login", "/auth/callback",
     "/api/status", "/api/auth/me", "/api/auth/providers", "/api/dashboard/font", "/api/dashboard/plugins",
@@ -42,25 +42,38 @@ GET_PATHS = {
 }
 GET_PREFIXES = ("/assets/", "/dashboard-plugins/", "/ds-assets/", "/fonts/", "/fonts-terminal/")
 POST_PATHS = {"/auth/logout", "/api/auth/ws-ticket"}
-# Any method: the Kanban tab's API, except what acts on this container's processes or on server paths:
-# a dispatcher tick (which reclaims tasks the agent is still running, since the agent's workers aren't
-# processes here), reclaiming or terminating a run, exporting or importing a board (server file
-# paths), and switching the shared current board. Its only WebSocket is its live updates.
-KANBAN_PREFIX = "/api/plugins/kanban/"
-KANBAN_EVENTS = "/api/plugins/kanban/events"
-KANBAN_REFUSED = re.compile(r"^/api/plugins/kanban/(dispatch|tasks/[^/]+/reclaim|runs/[^/]+/terminate|"
-                            r"boards/import|boards/[^/]+/(export|switch))/?$")
+# The Kanban tab's API, by method and path ([^/]+ is one path segment). Not here, so refused: a
+# dispatcher tick (which would reclaim tasks the agent is still running, since the agent's workers
+# aren't processes here), reclaiming, reassigning (which can reclaim), terminating or inspecting a
+# run, exporting, importing or switching boards (server paths, and the shared current board), the
+# page's own profile and orchestration settings, and home-channel subscriptions (the page has no
+# messaging platforms). Its only WebSocket is its live updates.
+KANBAN_PREFIX = "/api/plugins/kanban"
+KANBAN_EVENTS = KANBAN_PREFIX + "/events"
+KANBAN_ROUTES = {
+    "GET": ("board", "tasks/[^/]+", "tasks/[^/]+/attachments", "tasks/[^/]+/log", "attachments/[^/]+",
+            "runs/[^/]+", "workers/active", "diagnostics", "stats", "assignees", "config", "workflow",
+            "orchestration", "boards", "profiles", "projects", "model-options", "home-channels"),
+    "POST": ("tasks", "tasks/bulk", "tasks/[^/]+/comments", "tasks/[^/]+/attachments", "tasks/[^/]+/specify",
+             "tasks/[^/]+/decompose", "tasks/[^/]+/estimate", "estimate", "links", "boards"),
+    "PATCH": ("tasks/[^/]+", "boards/[^/]+"),
+    "DELETE": ("tasks/[^/]+", "attachments/[^/]+", "links", "boards/[^/]+"),
+}
+KANBAN_ALLOWED = {method: re.compile(rf"{re.escape(KANBAN_PREFIX)}/({'|'.join(routes)})")
+                  for method, routes in KANBAN_ROUTES.items()}
+KANBAN_ALLOWED["HEAD"] = KANBAN_ALLOWED["GET"]
 
 # Not forwarded either way (RFC 9110 hop-by-hop headers, and lengths aiohttp recomputes).
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "te", "trailer",
               "transfer-encoding", "upgrade", "content-length"}
-# Forwarding headers from the browser are dropped (the dashboard trusts them from here, so a user could
-# forge the client address it logs, or the prefix it redirects to); X-Forwarded-For is set to the peer.
-# X-Forwarded-Proto is kept: the host's TLS proxy sets it, and it only decides whether cookies are Secure.
+# Forwarding headers from the browser are dropped (the dashboard trusts them from here, so a user
+# could forge the client address it logs, or the prefix it redirects to); X-Forwarded-For is set to
+# the peer. X-Forwarded-Proto is kept: the host's TLS proxy sets it, and it only decides whether
+# cookies are Secure.
 CLIENT_FORWARDING = {"x-forwarded-for", "x-forwarded-host", "x-forwarded-prefix", "x-forwarded-port",
                      "x-forwarded-server", "x-real-ip", "forwarded"}
-# Raw paths with dot segments, encoded slashes or dots, or backslashes could be read differently here
-# and by the dashboard, so they're refused outright.
+# Raw paths with dot segments, encoded slashes or dots, or backslashes could be read differently
+# here and by the dashboard, so they're refused outright.
 SUSPICIOUS_PATH = re.compile(r"(^|/)\.\.?(/|$)|%2e|%2f|%5c|\\|//", re.IGNORECASE)
 
 MAX_CHAT_BYTES = 256 * 1024
@@ -71,8 +84,9 @@ AUTH_CHECK_SECONDS = 30
 def allowed(method: str, path: str, websocket: bool) -> bool:
     if websocket:
         return method == "GET" and path == KANBAN_EVENTS
-    if path.startswith(KANBAN_PREFIX):
-        return not KANBAN_REFUSED.match(path)
+    if path.startswith(KANBAN_PREFIX + "/"):
+        route = KANBAN_ALLOWED.get(method)
+        return bool(route and route.fullmatch(path))
     if method in ("GET", "HEAD"):
         return path in GET_PATHS or path.startswith(GET_PREFIXES)
     return method == "POST" and path in POST_PATHS

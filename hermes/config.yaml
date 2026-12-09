@@ -72,10 +72,10 @@ terminal:
   ssh_key: /opt/data/ssh/id_ed25519
   cwd: /work/home
 
-# Kanban: the agent's boards (HERMES_KANBAN_HOME in compose.yaml), which administrators manage on its
-# board page. The gateway's dispatcher runs each ready task assigned to `default` (this agent) as a
-# worker: a separate Hermes run with this config, its tools running in the workspace like any other.
-# Workers can't answer Slack approvals, so their Jira and Confluence writes are refused.
+# Kanban: the agent's boards, which administrators manage with `hermes kanban` or on its board page,
+# if it has one. The gateway's dispatcher runs each ready task assigned to `default` (this agent) as
+# a worker: a separate Hermes run with this config, its tools running in the workspace like any
+# other. Workers can't answer Slack approvals, so their Jira and Confluence writes are refused.
 kanban:
   # Only this agent's own profile; the board page, which shares the boards, claims nothing.
   dispatch_profiles: [default]

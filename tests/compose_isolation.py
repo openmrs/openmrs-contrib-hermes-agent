@@ -22,10 +22,12 @@ import sys
 # directories), not secrets.
 AGENT_ENV_ALLOWED = {"HERMES_UID", "HERMES_GID", "HERMES_WRITE_SAFE_ROOT", "HERMES_KANBAN_HOME",
                      "HERMES_KANBAN_WORKSPACES_ROOT"}
-# The agent's boards, which its board page also mounts: in its own home, nowhere else.
+# The boards of an agent with a board page, which the page also mounts: in its own home, nowhere else.
+# Other agents keep Hermes' default, the home itself.
 AGENT_KANBAN_HOME = "/opt/data/kanban-shared"
-# A board page gets no secrets in its environment (its key is in its .env) and no auth provider but the
-# OIDC one: e.g. HERMES_DASHBOARD_BASIC_AUTH_* or HERMES_DASHBOARD_OAUTH_CLIENT_ID would add another way in.
+# A board page gets no secrets in its environment (its key is in its .env) and no auth provider but
+# the OIDC one: e.g. HERMES_DASHBOARD_BASIC_AUTH_* or HERMES_DASHBOARD_OAUTH_CLIENT_ID would add
+# another way in.
 BOARD_ENV_ALLOWED = {"HERMES_UID", "HERMES_GID", "HERMES_DASHBOARD", "HERMES_DASHBOARD_HOST", "HERMES_DASHBOARD_PORT",
                      "HERMES_DASHBOARD_PUBLIC_URL", "HERMES_DASHBOARD_OIDC_ISSUER", "HERMES_DASHBOARD_OIDC_CLIENT_ID",
                      "HERMES_KANBAN_HOME", "API_SERVER_ENABLED", "API_SERVER_HOST"}
@@ -108,8 +110,9 @@ for name, service in sorted(agents.items()):
           sorted(network_names(service)))
     check(f"{name}: has a workspace-{expected_subpath} service", f"workspace-{expected_subpath}" in services,
           sorted(services))
-    check(f"{name}: Kanban boards are in its home, at {AGENT_KANBAN_HOME}",
-          (service.get("environment") or {}).get("HERMES_KANBAN_HOME") == AGENT_KANBAN_HOME,
+    has_page = f"board-{expected_subpath}" in services
+    check(f"{name}: Kanban boards are in its home, at {AGENT_KANBAN_HOME if has_page else 'the default'}",
+          (service.get("environment") or {}).get("HERMES_KANBAN_HOME") == (AGENT_KANBAN_HOME if has_page else None),
           (service.get("environment") or {}).get("HERMES_KANBAN_HOME"))
     service_mounts = mounts(service)
     agents_data = [m for m in service_mounts if m.get("source") == "agents-data"]
@@ -163,8 +166,8 @@ for name, service in sorted(boards.items()):
           sorted(environment))
     check(f"{name}: only on the boards and boards-egress networks", network_names(service) == {"boards", "boards-egress"},
           sorted(network_names(service)))
-    # Only kanban-web, in this namespace, may reach the dashboard and API server; its port is the only one
-    # published, to the host only.
+    # Only kanban-web, in this namespace, may reach the dashboard and API server; its port is the
+    # only one published, to the host only.
     check(f"{name}: dashboard and API server listen on 127.0.0.1 only",
           environment.get("HERMES_DASHBOARD_HOST") == "127.0.0.1" and environment.get("API_SERVER_HOST") == "127.0.0.1",
           (environment.get("HERMES_DASHBOARD_HOST"), environment.get("API_SERVER_HOST")))

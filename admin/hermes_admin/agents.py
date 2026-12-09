@@ -19,7 +19,7 @@ the LiteLLM user `hermes-board-<name>`, so the page's users can't spend the agen
 
 `<agents_dir>/<name>` is the agent's Hermes home (/opt/data), mounted only by that agent. Its `.env`
 holds the LiteLLM key, Slack tokens, and workspace host name; `ssh/` holds the agent's SSH key and the workspace's host
-key; `kanban-shared/` holds its Kanban boards, which its board page also mounts. `<workspaces_dir>/<name>`
+key; `kanban-shared/` holds its Kanban boards if it has a board page, which also mounts it. `<workspaces_dir>/<name>`
 holds the workspace's authorized key, host key, and workspace key, root-only and mounted only by that
 workspace. `<boards_dir>/<name>` is the board page's Hermes home; its `.env` holds the page's LiteLLM key
 and its API server's key, which `web/api-server-key` repeats for its proxy (kanban-web-<name>). All are
@@ -75,14 +75,15 @@ KEY_VAR = "LITELLM_API_KEY"
 WEBHOOK_VAR = "WEBHOOK_SECRET"
 SECRET_VARS = (KEY_VAR, *SLACK_VARS, WEBHOOK_VAR)
 
-# Board pages' keys: the chat's model, chat and MCP routes (no /key/info, so no GitHub tokens), and at
-# most the read-only MCP servers below. Each new read-only server must be added here explicitly.
+# Board pages' keys: the chat's model, chat and MCP routes (no /key/info, so no GitHub tokens), and
+# at most the read-only MCP servers below. Each new read-only server must be added here explicitly.
 BOARD_ROLE = "board"
 BOARD_MODELS = ["fast"]
 BOARD_ROUTES = ["/v1/chat/completions", "/chat/completions", "/v1/models", "/models", "mcp_inference_routes"]
 BOARD_MCP_SERVERS = ("atlassian_read", "onyx_search")
 DEFAULT_BOARD_BUDGET = 50.0
-# The agent's boards, inside its home; compose.yaml's HERMES_KANBAN_HOME and board-<name> mount match.
+# The boards of an agent with a board page, inside its home; `agent compose --board`'s
+# HERMES_KANBAN_HOME and board-<name> mount match.
 BOARD_SUBDIR = "kanban-shared"
 # The board page's API server key (in its .env), which its proxy also reads from web/ to call it.
 API_SERVER_KEY_VAR = "API_SERVER_KEY"
@@ -390,7 +391,7 @@ class Agents:
         workspace_key, workspace_key_hash = self._issue_workspace_key(name, agent.github_levels)
         new_hashes = [key_hash, workspace_key_hash]
         try:
-            # The board page first, so its failure (it's optional) leaves the agent's files untouched.
+            # The board page first, so its failure (it's optional) leaves the agent untouched.
             if agent.board_key_hashes:
                 board_key, board_key_hash = self._issue_board_key(name, agent.board_mcp_servers)
                 new_hashes.append(board_key_hash)
@@ -399,7 +400,7 @@ class Agents:
             self._write_workspace(name, workspace_key)
         except Exception:
             self.api.delete_keys(new_hashes)
-            # The old keys still work: put back any already replaced, so nothing holds a revoked key.
+            # The old keys still work: put back any already replaced, so none is left revoked.
             with contextlib.suppress(Exception):
                 if old_key:
                     self._write_env(name, {KEY_VAR: old_key})
@@ -601,8 +602,8 @@ class Agents:
         # Hermes refuses a home others can write to.
         for path, mode in ((self._home(name) / BOARD_SUBDIR, 0o755), (self._board_home(name), 0o755),
                            (self._board_home(name) / BOARD_WEB_SUBDIR, 0o700)):
-            # The agent and the page can write in their homes; admin, as root, must not follow a link
-            # either planted.
+            # The agent and the page can write in their homes; admin, as root, must not follow a
+            # link either planted.
             if path.is_symlink():
                 raise AgentError(f"{path} is a symbolic link; remove it and run `agent board` again")
             path.mkdir(exist_ok=True)

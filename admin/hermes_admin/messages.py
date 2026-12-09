@@ -14,8 +14,7 @@ BOARD_HINT = ("Start its board page with: docker compose up -d --force-recreate 
               "--board")
 BOARD_EDIT_HINT = "MCP and budget changes take effect immediately."
 BOARD_REVOKED = ("Revoked {name}'s board page key; its boards and chats are kept. Its page refuses everyone once "
-                 "restarted: "
-                 "docker compose restart board-{name} kanban-web-{name}")
+                 "restarted: docker compose restart board-{name} kanban-web-{name}")
 DELETED = "Deleted {name} (data kept)."
 PURGED = "Deleted {name} and its data."
 INDEX_QUEUED = "Queued {what} of {name}."
