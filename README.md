@@ -102,7 +102,7 @@ SSH as an unprivileged user. It has JDKs 8, 11, 17, and 21, Maven, Node with Yar
 - **Networks.** `workspaces` (internal: agents, workspaces, `github-token`) and `workspace-egress`
   (unrestricted internet). Workspaces can't reach LiteLLM or Postgres.
 - **Reset when idle.** After `WORKSPACE_IDLE_MINUTES` (default 180, set per agent in
-  `compose.yaml`) with no SSH session, the workspace kills all its user's processes and deletes
+  `compose.yml`) with no SSH session, the workspace kills all its user's processes and deletes
   their files. Only logged-in sessions count as activity, so a leftover process can't keep it
   alive. The Maven, npm, Yarn, and pnpm caches are kept, and shared by all workspaces except the
   reviewer's, which has its own.
@@ -120,10 +120,10 @@ SSH as an unprivileged user. It has JDKs 8, 11, 17, and 21, Maven, Node with Yar
 The `reviewer` agent reviews pull requests in `openmrs-esm-patient-chart`,
 `openmrs-esm-patient-management`, and `openmrs-core`. GitHub's `pull_request` webhook (opened,
 ready for review, or new commits; not drafts or bots) reaches a signed route on the agent. Once a PR
-has had no event for 15 minutes (or an hour after its first), the `github-review` plugin turns the
-newest event into a Kanban task. The Kanban dispatcher runs it as a separate Hermes process that
-checks the PR out in `workspace-reviewer`, builds and tests it (and opens its UI in a browser) if
-the diff looks safe, posts one COMMENT review, and marks the task done.
+has had no event for a configured period of time or if a maximum is hit, the `github-review` plugin 
+turns the newest event into a Kanban task. The Kanban dispatcher runs it as a separate Hermes process
+that checks the PR out in `workspace-reviewer`, builds and tests it (and opens its UI in a browser)
+if the diff looks safe, posts one COMMENT review, and marks the task done.
 
 - **Config and tools.** `hermes/reviewer/config.yaml` (read-only) turns off tool search, background
   review, and all MCP servers, and configures the Kanban dispatcher. The plugin and its `pr-review`
@@ -287,8 +287,6 @@ also installed on the reviewer's repositories (see [PR reviewer](#pr-reviewer)).
    "Pull request".
 3. **Start:** open port 8644 in the server's firewall, then
    `docker compose up -d agent-reviewer workspace-reviewer`.
-4. **Test:** open a PR in one of the reviewer's repositories and watch
-   `docker compose logs -f agent-reviewer`. Its task appears 15 minutes after the last event.
 
 ### Atlassian keys
 
@@ -323,7 +321,7 @@ both write servers), so each write key only needs its product's scopes:
 
 ### Host settings
 
-Read from the environment or a `.env` file next to `compose.yaml` (git-ignored). None are secrets.
+Read from the environment or a `.env` file next to `compose.yml` (git-ignored). None are secrets.
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -352,7 +350,7 @@ bin/admin agent edit [<name>] --budget USD      # immediate
 bin/admin agent slack [<name>]                  # prompts; blank keeps current values
 bin/admin agent rotate [<name>] [--yes]         # new agent, workspace, and SSH keys; old keys revoked
 bin/admin agent delete [<name>] [--purge] [--yes]
-bin/admin agent compose <name>                  # agent-<name> and workspace-<name> blocks for compose.yaml
+bin/admin agent compose <name>                  # agent-<name> and workspace-<name> blocks for compose.yml
 bin/admin agent webhook [<name>] [--yes]        # new webhook secret, printed once (reviewer)
 
 bin/admin onyx setup [--budget USD] [--rotate-key]  # point Onyx at LiteLLM with its own key
@@ -389,11 +387,11 @@ bin/admin onyx cleanup [--yes]                  # connectors and credentials a f
   workspace config) but keeps its sessions, memories, skills, and spend, so `agent add` can bring
   it back. `--purge` also deletes its data and LiteLLM user.
 
-To add an agent: add the output of `bin/admin agent compose <name>` under `services:` in `compose.yaml`,
+To add an agent: add the output of `bin/admin agent compose <name>` under `services:` in `compose.yml`,
 write `hermes/souls/<name>.md`, run `bin/admin agent add <name> ...`, set up its Slack app (Setup
 step 6), then `docker compose up -d agent-<name>`.
 
-To remove one: delete its blocks from `compose.yaml`, run `docker compose up -d --remove-orphans`,
+To remove one: delete its blocks from `compose.yml`, run `docker compose up -d --remove-orphans`,
 then `bin/admin agent delete <name> --purge` (or without `--purge` to keep its data), and delete its
 `SOUL.md` and Slack app.
 
@@ -408,7 +406,7 @@ keep it short. Hermes reads it when a session starts: use `/new` in Slack, or re
 
 ## Upgrading
 
-Images are pinned by tag and digest, in `compose.yaml` and the Dockerfiles. Change both, using the
+Images are pinned by tag and digest, in `compose.yml` and the Dockerfiles. Change both, using the
 digest of the tag's multi-platform index (`docker buildx imagetools inspect <image>:<tag>`), run
 `tests/run.sh`, then `docker compose build && docker compose up -d`.
 
@@ -440,7 +438,7 @@ GitHub Actions publishes images for `linux/amd64` and `linux/arm64` to Docker Hu
   version (e.g. `1.2.0-beta.1`). It runs the tests, publishes `:<version>` (and `:latest` for the
   newest stable), tags `v<version>`, and creates a GitHub Release listing merged pull requests.
 
-`compose.yaml` builds images locally; the published ones are for deployments that pull them.
+`compose.yml` builds images locally; the published ones are for deployments that pull them.
 
 ## Checking the setup
 
@@ -457,7 +455,7 @@ docker compose exec agent-default sh -c \
 ## Tests
 
 `tests/run.sh` checks the stack's security properties and the parts that depend on LiteLLM and
-Hermes internals; its header lists what it covers. Run it after changing any image, `compose.yaml`,
+Hermes internals; its header lists what it covers. Run it after changing any image, `compose.yml`,
 `litellm/`, `hermes/`, `admin/`, `github-token/`, or `workspace/`.
 
 ```sh

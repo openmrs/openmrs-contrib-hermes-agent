@@ -15,15 +15,44 @@ import json
 import sys
 from typing import Any, Callable
 
-from .agents import DEFAULT_BUDGET, SLACK_TOKEN_VARS, SLACK_VARS, WEBHOOK_VAR, Agent, AgentError, Agents, Settings, validate_name
+from .agents import (
+    DEFAULT_BUDGET,
+    SLACK_TOKEN_VARS,
+    SLACK_VARS,
+    WEBHOOK_VAR,
+    Agent,
+    AgentError,
+    Agents,
+    Settings,
+    validate_name,
+)
 from .litellm import LiteLLMError
-from .messages import (DELETED, EDIT_HINT, INDEX_BUSY, INDEX_QUEUED, PURGED, ROTATE_DONE, ROTATE_HINT,
-                       ROTATE_WARNING, SLACK_HINT, START_HINT)
-from .onyx import (DEFAULT_ONYX_BUDGET, DEFAULT_REFRESH_HOURS, SOURCE_TYPES, Onyx, OnyxError, OnyxSettings,
-                   SourceType, format_errors, source_settings)
+from .messages import (
+    DELETED,
+    EDIT_HINT,
+    INDEX_BUSY,
+    INDEX_QUEUED,
+    PURGED,
+    ROTATE_DONE,
+    ROTATE_HINT,
+    ROTATE_WARNING,
+    SLACK_HINT,
+    START_HINT,
+)
+from .onyx import (
+    DEFAULT_ONYX_BUDGET,
+    DEFAULT_REFRESH_HOURS,
+    SOURCE_TYPES,
+    Onyx,
+    OnyxError,
+    OnyxSettings,
+    SourceType,
+    format_errors,
+    source_settings,
+)
 
-# The agent-<name> and workspace-<name> services for compose.yaml. tests/run.sh checks that
-# compose.yaml has this output for `default` and that the output passes the compose isolation checks.
+# The agent-<name> and workspace-<name> services for compose.yml. tests/run.sh checks that
+# compose.yml has this output for `default` and that the output passes the compose isolation checks.
 COMPOSE_SERVICE = """\
   agent-{name}:
     <<: *hermes-agent
@@ -68,7 +97,7 @@ COMPOSE_SERVICE = """\
 
 COMPOSE_STEPS = """\
 Next steps:
-  1. Add the blocks above under `services:` in compose.yaml.
+  1. Add the blocks above under `services:` in compose.yml.
   2. Write the agent's identity in hermes/souls/{name}.md.
   3. docker compose run --rm admin agent add {name} ...  (if not done yet)
   4. docker compose up -d agent-{name}"""
@@ -104,16 +133,18 @@ def _describe(agent: Agent) -> str:
     workspace = agent.workspace_status
     if workspace not in ("ready", "none"):
         workspace += ": run `agent rotate`"
-    return "\n".join([
-        f"{agent.name}",
-        f"  Status:      {status}",
-        f"  MCP servers: {', '.join(agent.mcp_servers) or 'none'}",
-        f"  GitHub:      {', '.join(agent.github_levels) or 'none'}",
-        f"  Budget:      {agent.describe_budget()}",
-        f"  Workspace:   {workspace}",
-        f"  Slack:       {agent.slack_status}",
-        f"  Data:        {'present' if agent.has_data else 'none'}",
-    ])
+    return "\n".join(
+        [
+            f"{agent.name}",
+            f"  Status:      {status}",
+            f"  MCP servers: {', '.join(agent.mcp_servers) or 'none'}",
+            f"  GitHub:      {', '.join(agent.github_levels) or 'none'}",
+            f"  Budget:      {agent.describe_budget()}",
+            f"  Workspace:   {workspace}",
+            f"  Slack:       {agent.slack_status}",
+            f"  Data:        {'present' if agent.has_data else 'none'}",
+        ]
+    )
 
 
 def _read_stdin(keys: list[str] | tuple[str, ...]) -> dict[str, str]:
@@ -125,7 +156,9 @@ def _read_stdin(keys: list[str] | tuple[str, ...]) -> dict[str, str]:
             continue
         name, _, value = line.partition("=")
         if name.strip() not in keys:
-            raise AgentError(f"unexpected line on stdin for {name.strip()!r}; expected {sorted(keys)}")
+            raise AgentError(
+                f"unexpected line on stdin for {name.strip()!r}; expected {sorted(keys)}"
+            )
         values[name.strip()] = value.strip()
     return values
 
@@ -171,52 +204,86 @@ def _pick(noun: str, names: list[str]) -> str | None:
     return None
 
 
-def _name(args: argparse.Namespace, noun: str, names: Callable[[], list[str]]) -> str | None:
+def _name(
+    args: argparse.Namespace, noun: str, names: Callable[[], list[str]]
+) -> str | None:
     """The NAME argument, or the user's pick from `names()` when it's omitted."""
     if args.name:
         return args.name
     if getattr(args, "from_stdin", False):
-        raise AgentError(f"give the {noun}'s name: with --from-stdin, stdin holds the settings")
+        raise AgentError(
+            f"give the {noun}'s name: with --from-stdin, stdin holds the settings"
+        )
     return _pick(noun, names())
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="hermes-admin", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(
+        prog="hermes-admin", description=__doc__.splitlines()[0]
+    )
     groups = parser.add_subparsers(dest="group")
     pick_agent = "the agent's name (default: choose from a list)"
     pick_source = "the source's name (default: choose from a list)"
     no_confirm = "don't ask for confirmation"
 
-    sub = groups.add_parser("agent", help="manage agents").add_subparsers(dest="command", required=True)
+    sub = groups.add_parser("agent", help="manage agents").add_subparsers(
+        dest="command", required=True
+    )
     p = sub.add_parser("list", help="list agents")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("show", help="show one agent")
     p.add_argument("name", nargs="?", help=pick_agent)
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("add", help="add an agent: issue its keys and create its Hermes home")
+    p = sub.add_parser(
+        "add", help="add an agent: issue its keys and create its Hermes home"
+    )
     p.add_argument("name")
-    p.add_argument("--mcp", default="", help="comma-separated MCP servers to grant (default: none)")
-    p.add_argument("--github", default="", help="comma-separated GitHub access levels to grant (default: none)")
-    p.add_argument("--budget", type=float, default=DEFAULT_BUDGET,
-                   help=f"monthly spend limit in USD (default: {DEFAULT_BUDGET:g})")
+    p.add_argument(
+        "--mcp", default="", help="comma-separated MCP servers to grant (default: none)"
+    )
+    p.add_argument(
+        "--github",
+        default="",
+        help="comma-separated GitHub access levels to grant (default: none)",
+    )
+    p.add_argument(
+        "--budget",
+        type=float,
+        default=DEFAULT_BUDGET,
+        help=f"monthly spend limit in USD (default: {DEFAULT_BUDGET:g})",
+    )
     slack = p.add_mutually_exclusive_group()
     slack.add_argument("--slack", action="store_true", help="ask for Slack settings")
-    slack.add_argument("--from-stdin", action="store_true",
-                       help="read Slack settings as SLACK_*=... lines from stdin instead of asking")
-    p = sub.add_parser("edit", help="replace an agent's MCP and/or GitHub access, or change its budget")
+    slack.add_argument(
+        "--from-stdin",
+        action="store_true",
+        help="read Slack settings as SLACK_*=... lines from stdin instead of asking",
+    )
+    p = sub.add_parser(
+        "edit", help="replace an agent's MCP and/or GitHub access, or change its budget"
+    )
     p.add_argument("name", nargs="?", help=pick_agent)
     mcp = p.add_mutually_exclusive_group()
     mcp.add_argument("--mcp", help="comma-separated MCP servers")
     mcp.add_argument("--no-mcp", action="store_true", help="remove all MCP access")
     github = p.add_mutually_exclusive_group()
     github.add_argument("--github", help="comma-separated GitHub access levels")
-    github.add_argument("--no-github", action="store_true", help="remove all GitHub access")
-    p.add_argument("--budget", type=float, help="monthly spend limit in USD (default: unchanged)")
+    github.add_argument(
+        "--no-github", action="store_true", help="remove all GitHub access"
+    )
+    p.add_argument(
+        "--budget", type=float, help="monthly spend limit in USD (default: unchanged)"
+    )
     p = sub.add_parser("slack", help="set an agent's Slack settings, asking for each")
     p.add_argument("name", nargs="?", help=pick_agent)
-    p.add_argument("--from-stdin", action="store_true",
-                   help="read the settings to change as SLACK_*=... lines from stdin instead of asking")
-    p = sub.add_parser("webhook", help="set an agent's webhook secret and print it once")
+    p.add_argument(
+        "--from-stdin",
+        action="store_true",
+        help="read the settings to change as SLACK_*=... lines from stdin instead of asking",
+    )
+    p = sub.add_parser(
+        "webhook", help="set an agent's webhook secret and print it once"
+    )
     p.add_argument("name", nargs="?", help=pick_agent)
     p.add_argument("--yes", action="store_true", help=no_confirm)
     p = sub.add_parser("rotate", help="replace an agent's and its workspace's keys")
@@ -224,55 +291,109 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--yes", action="store_true", help=no_confirm)
     p = sub.add_parser("delete", help="revoke an agent's keys and remove its secrets")
     p.add_argument("name", nargs="?", help=pick_agent)
-    p.add_argument("--purge", action="store_true", help="also delete the agent's data (sessions, memories, skills)")
+    p.add_argument(
+        "--purge",
+        action="store_true",
+        help="also delete the agent's data (sessions, memories, skills)",
+    )
     p.add_argument("--yes", action="store_true", help=no_confirm)
-    p = sub.add_parser("compose", help="print the agent's service blocks for compose.yaml")
+    p = sub.add_parser(
+        "compose", help="print the agent's service blocks for compose.yml"
+    )
     p.add_argument("name")
     p = sub.add_parser("servers", help="list MCP servers agents can be granted")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("levels", help="list GitHub access levels agents can be granted")
     p.add_argument("--json", action="store_true")
 
-    sub = groups.add_parser("onyx", help="configure Onyx, the search index behind the onyx_search MCP server",
-                            ).add_subparsers(dest="command", required=True)
-    p = sub.add_parser("setup", help="log in (registering the administrator on a new Onyx) and point Onyx at LiteLLM")
-    p.add_argument("--budget", type=float,
-                   help=f"Onyx's monthly LiteLLM spend limit in USD (default on first setup: {DEFAULT_ONYX_BUDGET:g})")
-    p.add_argument("--rotate-key", action="store_true", help="issue Onyx a new LiteLLM key and revoke the old one")
-    sub.add_parser("token", help="print a new search token for ONYX_SEARCH_PAT, revoking the previous one")
+    sub = groups.add_parser(
+        "onyx",
+        help="configure Onyx, the search index behind the onyx_search MCP server",
+    ).add_subparsers(dest="command", required=True)
+    p = sub.add_parser(
+        "setup",
+        help="log in (registering the administrator on a new Onyx) and point Onyx at LiteLLM",
+    )
+    p.add_argument(
+        "--budget",
+        type=float,
+        help=f"Onyx's monthly LiteLLM spend limit in USD (default on first setup: {DEFAULT_ONYX_BUDGET:g})",
+    )
+    p.add_argument(
+        "--rotate-key",
+        action="store_true",
+        help="issue Onyx a new LiteLLM key and revoke the old one",
+    )
+    sub.add_parser(
+        "token",
+        help="print a new search token for ONYX_SEARCH_PAT, revoking the previous one",
+    )
     p = sub.add_parser("list", help="list Onyx's sources and their indexing state")
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("add", help="add a source for Onyx to index, asking for its settings",
-                       description="Source types: " + "; ".join(f"{k}: {t.description}" for k, t in SOURCE_TYPES.items())
-                       + ". Onyx doesn't copy sources' permissions: everything the account can see becomes "
-                         "searchable by every caller.")
+    p = sub.add_parser(
+        "add",
+        help="add a source for Onyx to index, asking for its settings",
+        description="Source types: "
+        + "; ".join(f"{k}: {t.description}" for k, t in SOURCE_TYPES.items())
+        + ". Onyx doesn't copy sources' permissions: everything the account can see becomes "
+        "searchable by every caller.",
+    )
     p.add_argument("type", choices=list(SOURCE_TYPES))
     p.add_argument("name", help="a name for the source in Onyx, e.g. wiki")
-    p.add_argument("--refresh-hours", type=float,
-                   help=f"how often Onyx re-indexes it (default: ask, or {DEFAULT_REFRESH_HOURS:g} with --from-stdin)")
-    p.add_argument("--from-stdin", action="store_true",
-                   help="read the settings as KEY=VALUE lines from stdin instead of asking (keys: see the prompts)")
+    p.add_argument(
+        "--refresh-hours",
+        type=float,
+        help=f"how often Onyx re-indexes it (default: ask, or {DEFAULT_REFRESH_HOURS:g} with --from-stdin)",
+    )
+    p.add_argument(
+        "--from-stdin",
+        action="store_true",
+        help="read the settings as KEY=VALUE lines from stdin instead of asking (keys: see the prompts)",
+    )
     p.add_argument("--yes", action="store_true", help=no_confirm)
-    p = sub.add_parser("errors", help="show a source's latest indexing attempts and open errors")
+    p = sub.add_parser(
+        "errors", help="show a source's latest indexing attempts and open errors"
+    )
     p.add_argument("name", nargs="?", help=pick_source)
-    p.add_argument("--trace", action="store_true", help="include failed attempts' full tracebacks")
+    p.add_argument(
+        "--trace", action="store_true", help="include failed attempts' full tracebacks"
+    )
     p.add_argument("--json", action="store_true")
-    p = sub.add_parser("index", help="index a source now instead of waiting for its next refresh")
+    p = sub.add_parser(
+        "index", help="index a source now instead of waiting for its next refresh"
+    )
     p.add_argument("name", nargs="?", help=pick_source)
-    p.add_argument("--full", action="store_true",
-                   help="refetch everything, not just what changed since the last run (only changed documents "
-                        "are re-embedded)")
-    p = sub.add_parser("edit", help="change a source's settings, asking for each with its current value")
+    p.add_argument(
+        "--full",
+        action="store_true",
+        help="refetch everything, not just what changed since the last run (only changed documents "
+        "are re-embedded)",
+    )
+    p = sub.add_parser(
+        "edit",
+        help="change a source's settings, asking for each with its current value",
+    )
     p.add_argument("name", nargs="?", help=pick_source)
-    p.add_argument("--refresh-hours", type=float,
-                   help="how often Onyx re-indexes it (default: ask, or unchanged with --from-stdin)")
-    p.add_argument("--from-stdin", action="store_true",
-                   help="read the settings to change as KEY=VALUE lines from stdin instead of asking")
+    p.add_argument(
+        "--refresh-hours",
+        type=float,
+        help="how often Onyx re-indexes it (default: ask, or unchanged with --from-stdin)",
+    )
+    p.add_argument(
+        "--from-stdin",
+        action="store_true",
+        help="read the settings to change as KEY=VALUE lines from stdin instead of asking",
+    )
     p.add_argument("--yes", action="store_true", help=no_confirm)
-    p = sub.add_parser("delete", help="delete a source, its documents in the index, and its credential")
+    p = sub.add_parser(
+        "delete", help="delete a source, its documents in the index, and its credential"
+    )
     p.add_argument("name", nargs="?", help=pick_source)
     p.add_argument("--yes", action="store_true", help=no_confirm)
-    p = sub.add_parser("cleanup", help="delete connectors and credentials no source uses (left by a failed add)")
+    p = sub.add_parser(
+        "cleanup",
+        help="delete connectors and credentials no source uses (left by a failed add)",
+    )
     p.add_argument("--yes", action="store_true", help=no_confirm)
     return parser
 
@@ -285,12 +406,21 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
             print(json.dumps(servers, indent=2))
         else:
             unusable = agents.unusable_mcp_servers()
-            print("\n".join(f"{s}  (unusable: check its credential)" if s in unusable else s for s in servers)
-                  or "(no MCP servers configured)")
+            print(
+                "\n".join(
+                    f"{s}  (unusable: check its credential)" if s in unusable else s
+                    for s in servers
+                )
+                or "(no MCP servers configured)"
+            )
         return 0
     if command == "levels":
         levels = agents.github_levels()
-        print(json.dumps(levels, indent=2) if args.json else "\n".join(levels) or "(no GitHub access levels configured)")
+        print(
+            json.dumps(levels, indent=2)
+            if args.json
+            else "\n".join(levels) or "(no GitHub access levels configured)"
+        )
         return 0
     if command == "list":
         listed = agents.list()
@@ -300,8 +430,16 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
             print("\n".join(_describe(a) for a in listed) or "(no agents)")
         return 0
     if command == "add":
-        slack = _read_stdin(SLACK_VARS) if args.from_stdin else _prompt_slack(False) if args.slack else None
-        agent = agents.create(args.name, _split(args.mcp), slack, _split(args.github), args.budget)
+        slack = (
+            _read_stdin(SLACK_VARS)
+            if args.from_stdin
+            else _prompt_slack(False)
+            if args.slack
+            else None
+        )
+        agent = agents.create(
+            args.name, _split(args.mcp), slack, _split(args.github), args.budget
+        )
         _print_warnings(agents)
         print(_describe(agent))
         print(START_HINT.format(name=agent.name))
@@ -313,15 +451,25 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
 
     if command == "edit":
         mcp = [] if args.no_mcp else None if args.mcp is None else _split(args.mcp)
-        github = [] if args.no_github else None if args.github is None else _split(args.github)
+        github = (
+            []
+            if args.no_github
+            else None
+            if args.github is None
+            else _split(args.github)
+        )
         if mcp is None and github is None and args.budget is None:
-            raise AgentError("nothing to change: give --mcp/--no-mcp, --github/--no-github, and/or --budget")
+            raise AgentError(
+                "nothing to change: give --mcp/--no-mcp, --github/--no-github, and/or --budget"
+            )
     name = _name(args, "agent", lambda: [a.name for a in agents.list()])
     if name is None:
         return 1
     if command == "show":
         agent = agents.get(name)
-        print(json.dumps(_agent_json(agent), indent=2) if args.json else _describe(agent))
+        print(
+            json.dumps(_agent_json(agent), indent=2) if args.json else _describe(agent)
+        )
     elif command == "edit":
         agent = agents.grant(name, mcp, github, args.budget)
         _print_warnings(agents)
@@ -335,13 +483,18 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
         agents.set_slack(name, values)
         print(SLACK_HINT.format(name=name))
     elif command == "webhook":
-        if (agents.get(name).env_set.get(WEBHOOK_VAR) and not args.yes
-                and not _confirm(f"{name} already has a webhook secret. Replace it? [y/N]")):
+        if (
+            agents.get(name).env_set.get(WEBHOOK_VAR)
+            and not args.yes
+            and not _confirm(f"{name} already has a webhook secret. Replace it? [y/N]")
+        ):
             print(CANCELLED)
             return 1
         print(agents.set_webhook_secret(name))
     elif command == "rotate":
-        if not args.yes and not _confirm(f"Issue new keys for {name} and revoke the old ones? {ROTATE_WARNING} [y/N]"):
+        if not args.yes and not _confirm(
+            f"Issue new keys for {name} and revoke the old ones? {ROTATE_WARNING} [y/N]"
+        ):
             print(CANCELLED)
             return 1
         agents.rotate(name)
@@ -349,8 +502,11 @@ def run_agent(args: argparse.Namespace, agents: Agents) -> int:
         print(ROTATE_HINT.format(name=name))
     elif command == "delete":
         if not args.yes:
-            prompt = (f"Delete {name} and ALL its data? Type the agent name to confirm:" if args.purge
-                      else f"Revoke {name}'s keys and remove its secrets? [y/N]")
+            prompt = (
+                f"Delete {name} and ALL its data? Type the agent name to confirm:"
+                if args.purge
+                else f"Revoke {name}'s keys and remove its secrets? [y/N]"
+            )
             if not _confirm(prompt, name if args.purge else "y"):
                 print(CANCELLED)
                 return 1
@@ -365,29 +521,51 @@ def run_onyx(args: argparse.Namespace, onyx: Onyx) -> int:
         print("\n".join(onyx.setup(args.budget, args.rotate_key)))
     elif command == "token":
         token = onyx.token()
-        print("Put this in secrets/litellm.env, then restart LiteLLM (docker compose restart litellm).",
-              file=sys.stderr)
-        print("The previous token, if any, is revoked: search fails until LiteLLM restarts.", file=sys.stderr)
+        print(
+            "Put this in secrets/litellm.env, then restart LiteLLM (docker compose restart litellm).",
+            file=sys.stderr,
+        )
+        print(
+            "The previous token, if any, is revoked: search fails until LiteLLM restarts.",
+            file=sys.stderr,
+        )
         print(f"ONYX_SEARCH_PAT={token}")
     elif command == "list":
         sources = onyx.sources()
         if args.json:
             print(json.dumps(sources, indent=2))
         else:
-            print("\n".join(f"{s['name']} ({s['source']}): {s['status'] or 'unknown'}, {s['documents'] or 0} "
-                            f"documents, last index {s['last_index'] or 'none'}, {_refresh_text(s['refresh_hours'])}"
-                            for s in sources) or "(no sources)")
+            print(
+                "\n".join(
+                    f"{s['name']} ({s['source']}): {s['status'] or 'unknown'}, {s['documents'] or 0} "
+                    f"documents, last index {s['last_index'] or 'none'}, {_refresh_text(s['refresh_hours'])}"
+                    for s in sources
+                )
+                or "(no sources)"
+            )
     elif command == "add":
         source_type = SOURCE_TYPES[args.type]
-        values = _read_stdin([f.key for f in source_type.fields]) if args.from_stdin else _prompt_source(source_type)
+        values = (
+            _read_stdin([f.key for f in source_type.fields])
+            if args.from_stdin
+            else _prompt_source(source_type)
+        )
         refresh_hours = args.refresh_hours
         if refresh_hours is None:
-            refresh_hours = DEFAULT_REFRESH_HOURS if args.from_stdin else _prompt_refresh_hours(DEFAULT_REFRESH_HOURS)
+            refresh_hours = (
+                DEFAULT_REFRESH_HOURS
+                if args.from_stdin
+                else _prompt_refresh_hours(DEFAULT_REFRESH_HOURS)
+            )
         source_settings(args.type, args.name, values, refresh_hours)
         if not args.yes:
-            print(f"Add {args.name} ({args.type}), re-indexed every {refresh_hours:g} hours:")
+            print(
+                f"Add {args.name} ({args.type}), re-indexed every {refresh_hours:g} hours:"
+            )
             _print_source(source_type, values)
-            if not _confirm("Everything this account can see becomes searchable by every caller. Add it? [y/N]"):
+            if not _confirm(
+                "Everything this account can see becomes searchable by every caller. Add it? [y/N]"
+            ):
                 print(CANCELLED)
                 return 1
         print(onyx.add(args.type, args.name, values, refresh_hours))
@@ -411,40 +589,63 @@ def run_onyx(args: argparse.Namespace, onyx: Onyx) -> int:
             return 1
         if command == "errors":
             report = onyx.errors(name)
-            print(json.dumps(report, indent=2) if args.json else format_errors(report, args.trace))
+            print(
+                json.dumps(report, indent=2)
+                if args.json
+                else format_errors(report, args.trace)
+            )
         elif command == "index":
             if not onyx.index(name, args.full):
                 print(INDEX_BUSY.format(name=name))
                 return 1
-            print(INDEX_QUEUED.format(what="a full re-index" if args.full else "indexing", name=name),
-                  f"`onyx errors {name}` shows how it went.")
+            print(
+                INDEX_QUEUED.format(
+                    what="a full re-index" if args.full else "indexing", name=name
+                ),
+                f"`onyx errors {name}` shows how it went.",
+            )
         elif command == "edit":
             kind, current, refresh_hours = onyx.source(name)
             source_type = SOURCE_TYPES[kind]
-            values = {**current, **(_read_stdin([f.key for f in source_type.fields]) if args.from_stdin
-                                    else _prompt_source(source_type, current))}
+            values = {
+                **current,
+                **(
+                    _read_stdin([f.key for f in source_type.fields])
+                    if args.from_stdin
+                    else _prompt_source(source_type, current)
+                ),
+            }
             if args.refresh_hours is not None:
                 refresh_hours = args.refresh_hours
             elif not args.from_stdin:
                 refresh_hours = _prompt_refresh_hours(refresh_hours)
             source_settings(kind, name, values, refresh_hours, keep_secrets=True)
             if not args.yes:
-                print(f"Update {name} ({kind}), re-indexed every {refresh_hours:g} hours:")
+                print(
+                    f"Update {name} ({kind}), re-indexed every {refresh_hours:g} hours:"
+                )
                 _print_source(source_type, values, blank_secret="(unchanged)")
                 if not _confirm("Update it? [y/N]"):
                     print(CANCELLED)
                     return 1
             print(onyx.edit(name, values, refresh_hours))
         elif command == "delete":
-            if not args.yes and not _confirm(f"Delete {name} and remove its documents from the index? [y/N]"):
+            if not args.yes and not _confirm(
+                f"Delete {name} and remove its documents from the index? [y/N]"
+            ):
                 print(CANCELLED)
                 return 1
-            print(f"Deleting {name}; Onyx can take a few minutes to remove its documents...", flush=True)
+            print(
+                f"Deleting {name}; Onyx can take a few minutes to remove its documents...",
+                flush=True,
+            )
             print(onyx.delete(name))
     return 0
 
 
-def _prompt_source(source_type: SourceType, current: dict[str, Any] | None = None) -> dict[str, Any]:
+def _prompt_source(
+    source_type: SourceType, current: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Asks for each field. With `current` (editing), Enter keeps a field's current value; blank
     tokens are kept by Onyx."""
     values: dict[str, Any] = {}
@@ -454,11 +655,17 @@ def _prompt_source(source_type: SourceType, current: dict[str, Any] | None = Non
             answer = input(f"{f.label} [{'Y/n' if default else 'y/N'}]: ").strip()
             values[f.key] = answer or default
         elif f.secret:
-            hint = "input hidden; blank keeps the current one" if current is not None else "input hidden"
+            hint = (
+                "input hidden; blank keeps the current one"
+                if current is not None
+                else "input hidden"
+            )
             values[f.key] = getpass.getpass(f"{f.label} ({hint}): ").strip()
         else:
             old = (current or {}).get(f.key, "")
-            answer = input(f"{f.label}{f' [{old}]' if old else ''}{' (- to clear)' if old and not f.required else ''}: ")
+            answer = input(
+                f"{f.label}{f' [{old}]' if old else ''}{' (- to clear)' if old and not f.required else ''}: "
+            )
             answer = answer.strip()
             values[f.key] = "" if answer == "-" else answer or old
     return values
@@ -476,16 +683,24 @@ def _prompt_refresh_hours(current: float) -> float:
 
 
 def _refresh_text(hours: float | None) -> str:
-    return f"re-indexed every {hours:g} hours" if hours else "never re-indexed on its own"
+    return (
+        f"re-indexed every {hours:g} hours" if hours else "never re-indexed on its own"
+    )
 
 
-def _print_source(source_type: SourceType, values: dict[str, Any], blank_secret: str = "(blank)") -> None:
+def _print_source(
+    source_type: SourceType, values: dict[str, Any], blank_secret: str = "(blank)"
+) -> None:
     for f in source_type.fields:
         value = values.get(f.key, "")
         if f.secret:
             shown = "(set)" if value else blank_secret
         elif f.kind == "bool":
-            shown = ("yes" if value else "no") if isinstance(value, bool) else value or "(default)"
+            shown = (
+                ("yes" if value else "no")
+                if isinstance(value, bool)
+                else value or "(default)"
+            )
         else:
             shown = value or "(blank)"
         print(f"  {f.label}: {shown}")

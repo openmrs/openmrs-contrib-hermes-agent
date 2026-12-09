@@ -1,9 +1,13 @@
 """Follow-up instructions shown after a change, worded the same in the CLI and the interactive
 interface. Each takes the agent's or source's name via `.format(name=...)`."""
 
-START_HINT = ("Start it with: docker compose up -d agent-{name}. If compose.yaml has no agent-{name} service "
-              "yet, see: docker compose run --rm admin agent compose {name}")
-EDIT_HINT = "MCP and budget changes take effect immediately, GitHub changes within a minute."
+START_HINT = (
+    "Start it with: docker compose up -d agent-{name}. If compose.yml has no agent-{name} service "
+    "yet, see: docker compose run --rm admin agent compose {name}"
+)
+EDIT_HINT = (
+    "MCP and budget changes take effect immediately, GitHub changes within a minute."
+)
 SLACK_HINT = "Restart the agent to apply: docker compose restart agent-{name}"
 ROTATE_DONE = "Issued new keys for {name} and its workspace and revoked the old ones."
 ROTATE_HINT = "Restart the agent and its workspace to apply: docker compose restart workspace-{name} agent-{name}"

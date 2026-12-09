@@ -9,6 +9,8 @@ One Kanban task reviews one pull request at one commit: the repository, number, 
 
 Every finding passes the Finding Validation Gate before it is drafted, and high-stakes findings also pass Adversarial Verification. The checks for rarer kinds of change are in Reference Checks below; run a section when its trigger fires.
 
+Throughout the review process, you can and should leverage subagents to do the detailed work, especially on PRs with substantial amounts of changes, and certainly anything with a diff over 1500 LOC. These subagents are at your discretion, but can be used for "clean-room" adversarial reviews, functional summaries when deciding what to review and how, etc.
+
 ## Workflow
 
 1. Set up the target.
@@ -377,6 +379,5 @@ Then, in plain words, at most 40 lines:
 - One short plain idea per cell, no code quotes.
 - Omit the findings table when there are no findings, and put the evidence in "What I checked".
 - Name the commit you checked in "What I checked".
-- Inline comments carry the detail; the table is an index.
-
-PR-REVIEW-SKILL-MARKER
+- Use inline comments for detailed remarks; the table is an index.
+- Keep language free of jargon

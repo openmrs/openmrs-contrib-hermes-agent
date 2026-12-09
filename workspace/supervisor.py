@@ -36,18 +36,26 @@ USER = "workspace"
 UID = pwd.getpwnam(USER).pw_uid
 GID = pwd.getpwnam(USER).pw_gid
 IDLE_SECONDS = float(os.environ.get("WORKSPACE_IDLE_MINUTES", "180")) * 60
-KEEP_FILES = os.environ.get("WORKSPACE_KEEP_FILES", "false").strip().lower() in {"1", "true", "yes"}
+KEEP_FILES = os.environ.get("WORKSPACE_KEEP_FILES", "false").strip().lower() in {
+    "1",
+    "true",
+    "yes",
+}
 POLL_SECONDS = float(os.environ.get("WORKSPACE_POLL_SECONDS", "10"))
 CONFIG = Path("/config")
 RUN = Path("/run/workspace")
 WORK = Path("/work")
 HOME = WORK / "home"
 CACHE = Path("/cache")
-SWEPT = (Path("/tmp"), Path("/dev/shm")) if KEEP_FILES else (WORK, Path("/tmp"), Path("/dev/shm"))
+SWEPT = (
+    (Path("/tmp"), Path("/dev/shm"))
+    if KEEP_FILES
+    else (WORK, Path("/tmp"), Path("/dev/shm"))
+)
 JAVA_HOME = "/opt/java/21"
 
 # Every login session's environment. GIT_* (the bot account commits are authored as) come from
-# compose.yaml via the supervisor's environment.
+# compose.yml via the supervisor's environment.
 SESSION_ENV = {
     "PATH": f"{JAVA_HOME}/bin:/opt/maven/bin:/usr/local/bin:/usr/bin:/bin",
     "JAVA_HOME": JAVA_HOME,
@@ -57,7 +65,7 @@ SESSION_ENV = {
     "GIT_TERMINAL_PROMPT": "0",
     # The Maven repository is shared, so concurrent builds lock artifacts while writing.
     "MAVEN_ARGS": f"-Dmaven.repo.local={CACHE}/m2 -Daether.syncContext.named.factory=file-lock "
-                  "-Daether.syncContext.named.nameMapper=file-gav",
+    "-Daether.syncContext.named.nameMapper=file-gav",
     "npm_config_cache": f"{CACHE}/npm",
     "npm_config_store_dir": f"{CACHE}/pnpm-store",
     "YARN_CACHE_FOLDER": f"{CACHE}/yarn",
@@ -65,8 +73,16 @@ SESSION_ENV = {
     "YARN_GLOBAL_FOLDER": f"{CACHE}/yarn-berry",
     "COREPACK_HOME": f"{CACHE}/corepack",
     "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
-    **{name: os.environ[name] for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
-                                            "GIT_COMMITTER_EMAIL") if os.environ.get(name)},
+    **{
+        name: os.environ[name]
+        for name in (
+            "GIT_AUTHOR_NAME",
+            "GIT_AUTHOR_EMAIL",
+            "GIT_COMMITTER_NAME",
+            "GIT_COMMITTER_EMAIL",
+        )
+        if os.environ.get(name)
+    },
 }
 
 # Key logins as the workspace user only; no forwarding or client-supplied environment. ClientAlive
@@ -110,11 +126,24 @@ def setup_sshd() -> None:
     """Copies the keys out of /config with the ownership and modes sshd requires."""
     RUN.mkdir(mode=0o755, exist_ok=True)
     Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
-    write(RUN / "ssh_host_ed25519_key", (CONFIG / "ssh_host_ed25519_key").read_text(), 0o600)
+    write(
+        RUN / "ssh_host_ed25519_key",
+        (CONFIG / "ssh_host_ed25519_key").read_text(),
+        0o600,
+    )
     write(RUN / "authorized_keys", (CONFIG / "authorized_keys").read_text(), 0o644)
     # Read by the gh wrapper, as the workspace user.
-    write(RUN / "litellm_key", (CONFIG / "litellm_key").read_text().strip() + "\n", 0o640, GID)
-    set_env = "SetEnv " + " ".join(f'"{name}={value}"' for name, value in SESSION_ENV.items()) + "\n"
+    write(
+        RUN / "litellm_key",
+        (CONFIG / "litellm_key").read_text().strip() + "\n",
+        0o640,
+        GID,
+    )
+    set_env = (
+        "SetEnv "
+        + " ".join(f'"{name}={value}"' for name, value in SESSION_ENV.items())
+        + "\n"
+    )
     write(RUN / "sshd_config", SSHD_CONFIG + set_env, 0o600)
 
 
@@ -127,7 +156,12 @@ def logged_in_sessions() -> int:
         try:
             if entry.stat().st_uid != 0:
                 continue
-            title = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            title = (
+                (entry / "cmdline")
+                .read_bytes()
+                .replace(b"\0", b" ")
+                .decode(errors="replace")
+            )
         except OSError:
             continue
         if title.startswith(("sshd: ", "sshd-session: ")) and f"{USER} [priv]" in title:
@@ -142,7 +176,11 @@ def user_pids() -> list[int]:
         if not entry.name.isdigit():
             continue
         try:
-            status = dict(line.split(":", 1) for line in (entry / "status").read_text().splitlines() if ":" in line)
+            status = dict(
+                line.split(":", 1)
+                for line in (entry / "status").read_text().splitlines()
+                if ":" in line
+            )
         except OSError:
             continue
         if status.get("State", "").strip().startswith("Z"):
@@ -223,9 +261,14 @@ def main() -> int:
     setup_sshd()
     prepare_cache()
     reset()
-    sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", str(RUN / "sshd_config")], stderr=subprocess.PIPE)
+    sshd = subprocess.Popen(
+        ["/usr/sbin/sshd", "-D", "-e", "-f", str(RUN / "sshd_config")],
+        stderr=subprocess.PIPE,
+    )
     threading.Thread(target=relay_sshd_log, args=(sshd.stderr,), daemon=True).start()
-    log(f"ready; resets after {IDLE_SECONDS / 60:g} idle minutes{', keeping files' if KEEP_FILES else ''}")
+    log(
+        f"ready; resets after {IDLE_SECONDS / 60:g} idle minutes{', keeping files' if KEEP_FILES else ''}"
+    )
     last_active, used, seen_login = time.monotonic(), False, 0.0
     while sshd.poll() is None:
         time.sleep(POLL_SECONDS)
