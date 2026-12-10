@@ -6,24 +6,25 @@
 #
 # Usage: tests/run.sh
 #
-# Uses fake credentials, mock models, and fake Jev, Atlassian, Anthropic, and GitHub endpoints, so
-# nothing reaches a real provider. Runs as its own Compose project ("hermes-test-N", where N is the
-# run's slot) with its own images, and removes its containers and volumes on exit, so a running
-# stack is untouched. Up to ten runs can go at once, e.g. from different worktrees: each claims a
-# free slot (see tests/slot_lock.py) for its project, bridge names, port, and image tags. Needs
-# Docker Compose 2.24.4+
-# (for !override) and python3, openssl, shasum, base64, and git on the host.
+# Uses fake credentials, mock models, and fake Jev, Atlassian, Anthropic, GitHub, and OIDC
+# endpoints, so nothing reaches a real provider. Runs as its own Compose project ("hermes-test-N",
+# where N is the run's slot) with its own images, and removes its containers and volumes on exit, so
+# a running stack is untouched. Up to ten runs can go at once, e.g. from different worktrees: each
+# claims a free slot (see tests/slot_lock.py) for its project, bridge names, port, and image tags.
+# Needs Docker Compose 2.24.4+ (!override), and python3, openssl, shasum, base64, and git on host.
 #
 # What it checks:
 #   1. compose.yml separates secrets, volumes, and networks; every service has no-new-privileges
 #      and only the capabilities it needs; only the reviewer's webhook port is published beyond
 #      127.0.0.1 (static).
-#   2. Admin tool: agent add/edit/rotate/slack/delete; key lockdown (no management API, no provider
-#      passthroughs, agent models only; workspace keys only /key/info); monthly budgets that survive
-#      rotation; per-key MCP access with the right credential and only that server's tools;
-#      mcp-atlassian serves exactly the allowed tools and refuses requests without a key; root-only
-#      workspace configuration; the interactive interface.
-#   3. Every Hermes side task, including background review and curator, uses LiteLLM's `fast`.
+#   2. Admin tool: agent add/edit/board/rotate/slack/delete; key lockdown (no management API, no
+#      provider passthroughs, agent models only; workspace keys only /key/info; board page keys only
+#      `fast`, chat, and read-only MCP servers); monthly budgets that survive rotation; per-key MCP
+#      access with the right credential and only that server's tools; mcp-atlassian serves exactly
+#      the allowed tools and refuses requests without a key; root-only workspace configuration; the
+#      interactive interface.
+#   3. Every Hermes side task, including background review and curator, uses LiteLLM's `fast`, for
+#      agents and board pages.
 #   4. `auto` classifier chain: Jev decides; if Jev fails, the LLM classifier does.
 #   5. Hermes end to end: `auto` context length is 768000; chat goes through the router; titles
 #      come from `fast`; the read-only SOUL.md reaches the model; MCP reaches only granted servers;
@@ -40,14 +41,20 @@
 #      tokens carry each level's permissions and repository limits, are reused, and need a valid,
 #      unrevoked key; the App key never reaches the agent or workspace; commits are authored as
 #      the bot.
-#  10. Workspaces: the default one opens a page with agent-browser; only the agent's key logs in,
+#  10. Board page: only kanban-web's port is reachable; logged-in users reach the Kanban tab and the
+#      board chat, and nothing else of the dashboard (secrets, settings, files, cron, profiles, its
+#      terminal chat) or of the Kanban API (unlisted routes); it shares the agent's boards, and the
+#      agent, not the page, runs their tasks; the chat has only Kanban and read-only tools, only
+#      `fast`, and no commands; the page holds no agent secrets, can't reach the agent's services,
+#      and its cookies are Secure behind an HTTPS proxy.
+#  11. Workspaces: the default one opens a page with agent-browser; only the agent's key logs in,
 #      and the agent refuses a different host key; commands run as an unprivileged user on a
 #      read-only root filesystem, with each JDK; a branch and a pull request clone from a local git
 #      server; the workspace can't read its configuration or reach LiteLLM or Postgres, and holds no
 #      agent secrets; going idle kills its processes and deletes its files except the caches, or with
 #      WORKSPACE_KEEP_FILES keeps /work, also across restarts. Then purging the agents removes all
 #      of their data.
-#  11. Reviewer: its services start with the managed config and SOUL.md mounted, and the plugin with
+#  12. Reviewer: its services start with the managed config and SOUL.md mounted, and the plugin with
 #      its pr-review skill from the image, which the agent can't change; a skill planted through the
 #      workspace's sync_back comes back to the agent's own skills. The
 #      plugin turns a github-pr webhook event into one Kanban task per commit, only for an open PR's
@@ -70,6 +77,7 @@
 #   TEST_SLOT          Slot to use, 0-9 (default: the first free one); fails if another run has it
 #   TEST_LITELLM_PORT  Host port the test LiteLLM publishes (default 14000 plus the slot; not used by
 #                      the tests)
+#   TEST_BOARD_PORT    Host port the test board page publishes (default 19119 plus the slot)
 #   TEST_REVIEWER_PORT Host port the test reviewer's webhook publishes (default 14644 plus the slot)
 
 set -euo pipefail
@@ -83,6 +91,7 @@ if ! read -r TEST_SLOT <&3; then
 fi
 export TEST_SLOT
 export TEST_LITELLM_PORT="${TEST_LITELLM_PORT:-$((14000 + TEST_SLOT))}"
+export TEST_BOARD_PORT="${TEST_BOARD_PORT:-$((19119 + TEST_SLOT))}"
 export TEST_REVIEWER_PORT="${TEST_REVIEWER_PORT:-$((14644 + TEST_SLOT))}"
 # Exported to override the repository's .env, which Compose also reads.
 export GIT_BOT_NAME="test-app[bot]" GIT_BOT_EMAIL="1+test-app[bot]@users.noreply.github.com"
@@ -95,10 +104,33 @@ TEST_WORK="$(mktemp -d)"
 export TEST_WORK
 failures=0
 
+# Prints compose.yml ($1) with the agent block of $2 (`bin/admin agent compose <name>`'s output)
+# replaced by $3 (`agent compose <name> --board`'s), as an operator gives an agent a board page.
+with_board_page() {
+  python3 - "$@" <<'EOF'
+import sys
+compose, plain, board = (open(path).read() for path in sys.argv[1:])
+agent = plain[:plain.index("\n  workspace-") + 1]
+assert compose.count(agent) == 1, f"{sys.argv[1]}: expected the agent block of {sys.argv[2]} once"
+print(compose.replace(agent, board, 1), end="")
+EOF
+}
+
+# compose.yml with a board page for `default`. compose.yml itself has none.
+python3 - "$root" "$TEST_WORK" <<'EOF'
+import sys
+sys.path.insert(0, sys.argv[1] + "/admin")
+from hermes_admin.__main__ import compose_blocks
+open(sys.argv[2] + "/compose-default.yaml", "w").write(compose_blocks("default"))
+open(sys.argv[2] + "/compose-default-board.yaml", "w").write(compose_blocks("default", board=True))
+EOF
+with_board_page "$root/compose.yml" "$TEST_WORK/compose-default.yaml" "$TEST_WORK/compose-default-board.yaml" \
+  > "$TEST_WORK/compose.yml"
+
 compose() {
   # shellcheck disable=SC2086 # compose_cmd may be two words ("docker compose")
   $compose_cmd --progress quiet -p "hermes-test-$TEST_SLOT" --project-directory "$root" \
-    -f "$root/compose.yml" -f "$root/tests/compose.test.yaml" "$@"
+    -f "$TEST_WORK/compose.yml" -f "$root/tests/compose.test.yaml" "$@"
 }
 
 cleanup() {
@@ -167,6 +199,10 @@ admin_sh() {
 
 agent_key() {
   admin_sh "sed -n 's/^LITELLM_API_KEY=//p' /agents/$1/.env"
+}
+
+board_key() {
+  admin_sh "sed -n 's/^LITELLM_API_KEY=//p' /boards/$1/.env 2>/dev/null"
 }
 
 # Requests LiteLLM; prints the status and leaves the body in $TEST_WORK/body.
@@ -295,6 +331,22 @@ git -C "$TEST_WORK/git/test-repo" update-ref refs/pull/7/head "$(git_test rev-pa
 git -C "$TEST_WORK/git/test-repo" config uploadpack.allowFilter true
 mkdir -p "$TEST_WORK/check-home"
 cp "$root/hermes/config.yaml" "$TEST_WORK/check-home/config.yaml"
+mkdir -p "$TEST_WORK/board-check-home"
+cp "$root/hermes/board.yaml" "$TEST_WORK/board-check-home/config.yaml"
+# A throwaway certificate authority and certificate for tests/fake_oidc.py: the board page only
+# accepts an https issuer. Python 3.14 needs the key-usage extensions.
+mkdir -p "$TEST_WORK/tls"
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TEST_WORK/tls/ca.key" -out "$TEST_WORK/tls/ca.crt" -days 1 \
+  -subj /CN=hermes-test-ca -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign \
+  -addext subjectKeyIdentifier=hash 2>/dev/null
+openssl req -newkey rsa:2048 -nodes -keyout "$TEST_WORK/tls/fake-oidc.key" -out "$TEST_WORK/tls/fake-oidc.csr" \
+  -subj /CN=fake-oidc 2>/dev/null
+printf '%s\n' subjectAltName=DNS:fake-oidc basicConstraints=critical,CA:FALSE \
+  keyUsage=critical,digitalSignature,keyEncipherment extendedKeyUsage=serverAuth subjectKeyIdentifier=hash \
+  authorityKeyIdentifier=keyid > "$TEST_WORK/tls/ext"
+openssl x509 -req -in "$TEST_WORK/tls/fake-oidc.csr" -CA "$TEST_WORK/tls/ca.crt" -CAkey "$TEST_WORK/tls/ca.key" \
+  -CAcreateserial -out "$TEST_WORK/tls/fake-oidc.crt" -days 1 -extfile "$TEST_WORK/tls/ext" 2>/dev/null
+chmod 644 "$TEST_WORK"/tls/*
 
 echo "== 1. compose.yml isolation (static)"
 # Resolved against placeholder secrets (see tests/compose_isolation.py), so real secrets/*.env
@@ -308,6 +360,24 @@ if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f 
 else
   fail "compose.yml isolation (see output above)"
 fi
+# shellcheck disable=SC2086
+if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$TEST_WORK/compose.yml" \
+  config --format json 2>/dev/null > "$TEST_WORK/compose-board.json" &&
+  grep -q '"kanban-web-default"' "$TEST_WORK/compose-board.json" &&
+  python3 "$root/tests/compose_isolation.py" < "$TEST_WORK/compose-board.json"; then
+  pass "compose.yml with a board page isolation"
+else
+  fail "compose.yml with a board page isolation (see output above)"
+fi
+# Hermes keeps Kanban boards in an agent's home unless HERMES_KANBAN_HOME says otherwise. Only an
+# agent with a board page (and the page) use kanban-shared/, so other agents' boards stay put.
+kanban_homes='import json, sys
+services = json.load(sys.stdin)["services"]
+homes = {name: (s.get("environment") or {}).get("HERMES_KANBAN_HOME", "default") for name, s in services.items()}
+print(" ".join(f"{name}={home}" for name, home in sorted(homes.items()) if name.startswith(("agent-", "board-"))))'
+expect "only agents with a board page have their own Kanban home" \
+  "agent-default=default agent-reviewer=default | agent-default=/opt/data/kanban-shared agent-reviewer=default board-default=/opt/data/kanban-shared" \
+  "$(python3 -c "$kanban_homes" < "$TEST_WORK/compose.json") | $(python3 -c "$kanban_homes" < "$TEST_WORK/compose-board.json")"
 
 echo "== Starting LiteLLM"
 compose --profile admin build admin agent-default workspace-default agent-reviewer workspace-reviewer \
@@ -353,6 +423,8 @@ expect "default's .env: mode 600, owned by the Hermes user" "600 10000" "$(admin
 expect "default's .env has key, Slack settings, and workspace host" \
   "LITELLM_API_KEY SLACK_ALLOWED_USERS SLACK_APP_TOKEN SLACK_BOT_TOKEN TERMINAL_SSH_HOST" \
   "$(admin_sh 'cut -d= -f1 /agents/default/.env | sort | tr "\n" " "' | sed 's/ $//')"
+expect "agent add gives the agent no board page: it doesn't need one" "absent none" \
+  "$(admin_sh 'test -e /boards/writer && echo present || echo absent') $(admin agent show writer | sed -n 's/^  Board page: *//p')"
 expect "agent add gives the agent a workspace key, not a second agent key" "1 1 True" \
   "$(agent_field default keys) $(agent_field default workspace_keys) $(agent_field default has_workspace)"
 expect "default's SSH key: mode 600, owned by the Hermes user; known_hosts pins workspace-default" \
@@ -502,6 +574,13 @@ old_nobody_workspace_key="$(workspace_key nobody)"
 old_nobody_ssh_key="$(admin_sh 'cat /agents/nobody/ssh/id_ed25519' | shasum -a 256)"
 # Agents created before admin wrote the workspace host to .env get it from rotate.
 admin_sh 'grep -v ^TERMINAL_SSH_HOST= /agents/nobody/.env > /agents/nobody/.env.new && cat /agents/nobody/.env.new > /agents/nobody/.env && rm /agents/nobody/.env.new'
+expect_ok "agent board nobody" admin agent board nobody
+if compose run --rm -T --entrypoint python admin /tests/admin_rotate_checks.py nobody; then
+  pass "a rotate that fails at the board page puts back the keys it replaced"
+else
+  fail "a rotate that fails at the board page puts back the keys it replaced (see output above)"
+fi
+old_nobody_board_key="$(board_key nobody)"
 expect_refused "agent rotate needs confirmation without --yes" admin agent rotate nobody </dev/null
 expect "agent rotate without confirmation keeps the key" "$nobody_key" "$(agent_key nobody)"
 expect_ok "agent rotate nobody" admin agent rotate nobody --yes
@@ -517,6 +596,10 @@ expect "agent rotate revokes the old key" "401" "$(request GET /v1/models "$nobo
 expect "rotate's new key works" "200" "$(request GET /v1/models "$new_nobody_key")"
 expect "agent rotate leaves one key" "1" "$(agent_field nobody keys)"
 expect "agent rotate keeps GitHub grants" "github_read" "$(agent_field nobody github_levels)"
+expect "agent rotate replaces the board page key in its .env, revoking the old one" "401 1 new" \
+  "$(request GET /v1/models "$old_nobody_board_key") $(agent_field nobody board_keys) $(
+    [ -n "$(board_key nobody)" ] && [ "$(board_key nobody)" != "$old_nobody_board_key" ] && echo new || echo same)"
+new_nobody_board_key="$(board_key nobody)"
 
 # The budget is on the agent's LiteLLM user, so rotating keys can't reset spend. LiteLLM answers
 # 422 once spend reaches it.
@@ -544,6 +627,58 @@ expect "agent slack keeps the other settings" "SLACK_ALLOWED_USERS=U2 SLACK_BOT_
   "$(admin_sh 'grep -E "^SLACK_(ALLOWED_USERS|BOT_TOKEN)=" /agents/default/.env | sort | tr "\n" " "' | sed 's/ $//')"
 expect "agent slack keeps the agent's key" "$reader_key" "$(agent_key default)"
 
+# Board pages: their chat's key may only use `fast`, chat, and read-only MCP servers, on a budget.
+expect_refused "agent board refuses a write MCP server" admin agent board default --mcp atlassian_jira_write
+expect_refused "agent board refuses an unknown agent" admin agent board typo
+expect_refused "agent board refuses --revoke with other changes" admin agent board default --revoke --budget 5 --yes
+expect "a refused agent board changes nothing" "0" "$(agent_field default board_keys)"
+expect_ok "agent board default (atlassian_read)" admin agent board default --mcp atlassian_read
+board_key_default="$(board_key default)"
+expect "board page .env: mode 600, owned by the Hermes user, holding only its LiteLLM and API server keys" \
+  "600 10000 API_SERVER_KEY LITELLM_API_KEY" \
+  "$(admin_sh 'stat -c "%a %u" /boards/default/.env; cut -d= -f1 /boards/default/.env | sort' | tr '\n' ' ' | sed 's/ $//')"
+expect "board page home, its proxy's key, and the agent's board directory are the Hermes user's" \
+  "755 10000 700 10000 600 10000 755 10000" \
+  "$(admin_sh 'stat -c "%a %u" /boards/default /boards/default/web /boards/default/web/api-server-key /agents/default/kanban-shared' |
+    tr '\n' ' ' | sed 's/ $//')"
+expect "the proxy's API server key is the page's" "same" \
+  "$(admin_sh '[ "$(cat /boards/default/web/api-server-key)" = "$(sed -n "s/^API_SERVER_KEY=//p" /boards/default/.env)" ] && echo same || echo different')"
+expect "board page key: one, not the agent's, granted atlassian_read" "1 different atlassian_read True" \
+  "$(agent_field default board_keys) $([ -n "$board_key_default" ] && [ "$board_key_default" != "$reader_key" ] && echo different || echo same) $(agent_field default board_mcp_servers) $(agent_field default has_board_page)"
+expect "board page budget: the default, on its own LiteLLM user, apart from the agent's" "50.0 1mo 1000.0" \
+  "$(request GET /user/info?user_id=hermes-board-default "$master_key" >/dev/null
+     python3 -c 'import json, sys; u = json.load(open(sys.argv[1]))["user_info"]; print(u["max_budget"], u["budget_duration"])' \
+     "$TEST_WORK/body") $(agent_field default budget)"
+expect "board page key lists only fast" "fast" \
+  "$(request GET /v1/models "$board_key_default" >/dev/null; python3 -c 'import json, sys; print(" ".join(sorted(m["id"] for m in json.load(open(sys.argv[1]))["data"])))' "$TEST_WORK/body")"
+expect "board page key can use fast" "200" \
+  "$(request POST /v1/chat/completions "$board_key_default" '{"model": "fast", "messages": [{"role": "user", "content": "hi"}]}')"
+for model in auto balanced strong; do
+  status="$(request POST /v1/chat/completions "$board_key_default" "{\"model\": \"$model\", \"messages\": [{\"role\": \"user\", \"content\": \"hi\"}]}")"
+  if [ "$status" = 200 ]; then fail "board page key can't use $model (got HTTP 200)"; else pass "board page key can't use $model (HTTP $status)"; fi
+done
+for route in "GET /key/info" "POST /key/generate" "POST /key/update" "GET /v1/mcp/server" "POST /anthropic/v1/messages" \
+  "POST /v1/messages" "POST /v1/responses" "POST /v1/embeddings"; do
+  # shellcheck disable=SC2086 # split "METHOD PATH"
+  expect_route_denied "board page key" "$board_key_default" $route
+done
+expect "board page key -> atlassian_read uses the read account" "read" "$(atlassian_call "$board_key_default" "$atlassian_read_id")"
+expect "board page key -> atlassian_jira_write denied" "denied" "$(atlassian_call "$board_key_default" "$atlassian_jira_write_id")"
+expect "board page key -> atlassian_read can't call a write tool" "error" \
+  "$(atlassian_call "$board_key_default" "$atlassian_read_id" jira_add_comment | cut -d' ' -f1)"
+expect_ok "agent board changes the page's servers and budget" admin agent board default --mcp atlassian_read,onyx_search --budget 20
+expect "agent board changes take effect without a new key" "$board_key_default 20.0 atlassian_read,onyx_search" \
+  "$(board_key default) $(agent_field default board_budget) $(agent_field default board_mcp_servers)"
+expect "agent board leaves the agent's grants and budget unchanged" "atlassian_read 1000.0" \
+  "$(agent_field default mcp_servers) $(agent_field default budget)"
+expect_ok "agent board writer (no MCP servers)" admin agent board writer
+writer_board_key="$(board_key writer)"
+expect "a board page with no MCP servers is denied atlassian_read" "denied" "$(atlassian_call "$writer_board_key" "$atlassian_read_id")"
+expect_refused "agent board --revoke needs confirmation without --yes" admin agent board writer --revoke </dev/null
+expect_ok "agent board writer --revoke" admin agent board writer --revoke --yes
+expect "agent board --revoke revokes the key and removes both keys from the page, keeping the budget" "401 0 False  50.0" \
+  "$(request GET /v1/models "$writer_board_key") $(agent_field writer board_keys) $(agent_field writer has_board_page) $(
+    admin_sh 'cat /boards/writer/.env /boards/writer/web/api-server-key 2>/dev/null') $(agent_field writer board_budget)"
 webhook_secret="$(admin agent webhook default --yes | grep -E -x '[0-9a-f]{64}' || true)"
 expect "agent webhook prints a 64-character hex secret" "64" "$(printf '%s' "$webhook_secret" | wc -c | tr -d ' ')"
 expect "agent webhook writes the same secret to .env" "$webhook_secret" \
@@ -562,6 +697,8 @@ expect_refused "agent delete refuses an answer other than y" admin_stdin 'n\n' a
 # Without a TTY (bin/admin passes -T when output is redirected), the answer still comes from stdin.
 expect_ok "agent delete nobody (keep data), confirmed on stdin" admin_stdin 'y\n' agent delete nobody
 expect "agent delete revokes the key" "401" "$(request GET /v1/models "$new_nobody_key")"
+expect "agent delete revokes the board page key and removes it from the page's .env" "401 0 " \
+  "$(request GET /v1/models "$new_nobody_board_key") $(agent_field nobody board_keys) $(board_key nobody)"
 expect "agent delete keeps the agent's data" "False True" "$(agent_field nobody provisioned) $(agent_field nobody has_data)"
 expect "agent delete keeps the agent's budget" "1000.0" "$(agent_field nobody budget)"
 expect "agent delete removes secrets from .env" "" "$(admin_sh 'grep -E "^(LITELLM_API_KEY|SLACK_)" /agents/nobody/.env || true')"
@@ -572,31 +709,35 @@ expect_ok "agent add re-creates a deleted agent, reusing its data" admin agent a
 expect_ok "agent delete nobody --purge" admin agent delete nobody --purge --yes
 expect "purge removes the agent's data" "absent" "$(admin_sh 'test -e /agents/nobody && echo present || echo absent')"
 expect "purge removes the agent's LiteLLM user" "404" "$(request GET /user/info?user_id=hermes-agent-nobody "$master_key")"
+expect "purge removes the board page's home and LiteLLM user" "absent 404" \
+  "$(admin_sh 'test -e /boards/nobody && echo present || echo absent') $(request GET /user/info?user_id=hermes-board-nobody "$master_key")"
 expect "unmanaged key untouched" "200" "$(request GET /v1/models "$unmanaged_key")"
 
-# `admin agent compose` must match compose.yml's agent-default block, and its block for a new agent
-# must pass the isolation checks.
-admin agent compose default > "$TEST_WORK/compose-default.yaml" 2>/dev/null || true
-if [ -s "$TEST_WORK/compose-default.yaml" ] &&
-  python3 -c 'import sys; sys.exit(open(sys.argv[2]).read() not in open(sys.argv[1]).read())' \
-    "$root/compose.yml" "$TEST_WORK/compose-default.yaml"; then
-  pass "agent compose prints the agent-default block in compose.yml"
-else
-  fail "agent compose prints the agent-default block in compose.yml (got: $(cat "$TEST_WORK/compose-default.yaml"))"
-fi
-# The block uses compose.yml's x-hermes-agent anchor, so it goes into a copy of compose.yml, not
-# an override file.
+# `admin agent compose` must match compose.yml's agent-default block and print the test stack's
+# board page, and its blocks for a new agent and its page must pass the isolation checks.
+
+# Prints yes if stdin is non-empty and part of file $1.
+printed_in() {
+  python3 -c 'import sys; printed = sys.stdin.read(); print("yes" if printed and printed in open(sys.argv[1]).read() else "no")' "$1"
+}
+expect "agent compose prints the agent-default block in compose.yml, and --board the test stack's" "yes yes" \
+  "$(admin agent compose default 2>/dev/null | printed_in "$root/compose.yml") $(
+    admin agent compose default --board 2>/dev/null | printed_in "$TEST_WORK/compose.yml")"
+# The blocks use compose.yml's anchors, so they go into a copy of it, not an override file.
 admin agent compose extra 2>/dev/null > "$TEST_WORK/compose-extra-block.yaml" || true
+admin agent compose extra --board --board-port 9120 2>/dev/null > "$TEST_WORK/compose-extra-board.yaml" || true
 python3 -c 'import sys; c = open(sys.argv[1]).read(); b = open(sys.argv[2]).read(); print(c.replace("\nnetworks:\n", "\n" + b + "\nnetworks:\n", 1), end="")' \
-  "$root/compose.yml" "$TEST_WORK/compose-extra-block.yaml" > "$TEST_WORK/compose-extra.yaml"
+  "$root/compose.yml" "$TEST_WORK/compose-extra-block.yaml" > "$TEST_WORK/compose-extra-plain.yaml"
+with_board_page "$TEST_WORK/compose-extra-plain.yaml" "$TEST_WORK/compose-extra-block.yaml" \
+  "$TEST_WORK/compose-extra-board.yaml" > "$TEST_WORK/compose-extra.yaml"
 # shellcheck disable=SC2086
 if $compose_cmd --profile '*' --project-directory "$TEST_WORK/compose-check" -f "$TEST_WORK/compose-extra.yaml" \
   config --format json 2>/dev/null > "$TEST_WORK/compose-extra.json" &&
-  grep -q '"agent-extra"' "$TEST_WORK/compose-extra.json" &&
+  grep -q '"agent-extra"' "$TEST_WORK/compose-extra.json" && grep -q '"kanban-web-extra"' "$TEST_WORK/compose-extra.json" &&
   python3 "$root/tests/compose_isolation.py" < "$TEST_WORK/compose-extra.json" >/dev/null; then
-  pass "agent compose output for a new agent passes the isolation checks"
+  pass "agent compose output for a new agent and its board page passes the isolation checks"
 else
-  fail "agent compose output for a new agent passes the isolation checks"
+  fail "agent compose output for a new agent and its board page passes the isolation checks"
 fi
 expect_refused "agent compose refuses an invalid name" admin agent compose Bad_Name
 # The tests don't run Onyx, so these pass only if admin refuses before calling it. Only the
@@ -622,6 +763,14 @@ if compose run --rm --no-deps -T -e HERMES_HOME=/check-home -e LITELLM_API_KEY=s
   pass "all side tasks route to litellm/fast"
 else
   fail "side task routing (see output above)"
+fi
+if compose run --rm --no-deps -T -e HERMES_HOME=/check-home -e LITELLM_API_KEY=sk-placeholder \
+  -v "$TEST_WORK/board-check-home:/check-home" -v "$root/tests/hermes_side_tasks.py:/check.py:ro" \
+  --entrypoint sh agent-default -c \
+  '/opt/hermes/.venv/bin/python /check.py; status=$?; find /check-home -mindepth 1 -delete; exit $status'; then
+  pass "all side tasks route to litellm/fast with hermes/board.yaml"
+else
+  fail "side task routing with hermes/board.yaml (see output above)"
 fi
 
 echo "== 4. Classifier chain"
@@ -920,7 +1069,209 @@ expect "workspace environment and files hold no GitHub App key (markers, files)"
     echo "$(grep -c . /tmp/markers) $(grep -rlF -f /tmp/markers /tmp/workspace-env /config /run /work | wc -l | tr -d " ")"
     rm /tmp/markers /tmp/workspace-env' || echo error)"
 
-echo "== 10. Workspaces"
+echo "== 10. Board page"
+# agent-default is running (section 9); default's board page key is from section 2.
+# kanban-web-default brings up board-default, in whose network namespace it runs.
+# A page whose address is a loopback one runs its dashboard without a login: kanban-web must refuse
+# everything then, and not pass on the unprotected dashboard. (Here the address is the only thing
+# missing; a page with no OIDC settings at all has no dashboard, so kanban-web refuses all too.)
+# Prints the statuses of a page and the Kanban API through kanban-web, once kanban-web answers.
+page_statuses() {
+  for _ in $(seq 1 60); do
+    statuses="$(compose exec -T fake-oidc /opt/hermes/.venv/bin/python -c '
+import urllib.error, urllib.request
+statuses = []
+for path in ("/", "/api/plugins/kanban/board"):
+    try:
+        statuses.append(urllib.request.urlopen("http://board-default:8080" + path, timeout=5).status)
+    except urllib.error.HTTPError as e:
+        statuses.append(e.code)
+print(*statuses)' 2>/dev/null || true)"
+    [ -n "$statuses" ] && { echo "$statuses"; return; }
+    sleep 3
+  done
+  echo "no answer"
+}
+compose up -d --wait --wait-timeout 180 fake-oidc >/dev/null
+TEST_BOARD_URL=http://127.0.0.1:8080 compose up -d --wait --wait-timeout 180 kanban-web-default >/dev/null
+# Its dashboard takes a while to start; refusing before that would prove nothing.
+for _ in $(seq 1 60); do
+  compose exec -T board-default python3 -c \
+    'import urllib.request; urllib.request.urlopen("http://127.0.0.1:9119/api/status", timeout=5)' >/dev/null 2>&1 && break
+  sleep 3
+done
+# kanban-web checks the dashboard at most every 30 seconds, so this answer is the running one's.
+sleep 31
+expect "a page whose dashboard has no login refuses everything" "503 503" "$(page_statuses)"
+compose up -d --wait --wait-timeout 180 --force-recreate board-default kanban-web-default >/dev/null
+# From fake-oidc, on boards-egress like a user's proxy: is the page serving yet?
+board_ready=no
+for _ in $(seq 1 60); do
+  if compose exec -T fake-oidc /opt/hermes/.venv/bin/python -c \
+    'import urllib.request; urllib.request.urlopen("http://board-default:8080/api/status", timeout=5)' >/dev/null 2>&1; then
+    board_ready=yes
+    break
+  fi
+  sleep 3
+done
+expect "board page serves through kanban-web" "yes" "$board_ready"
+expect "only kanban-web's port is reachable: the dashboard and API server listen inside the page only" \
+  "reachable unreachable unreachable" \
+  "$(compose exec -T fake-oidc sh -c 'for port in 8080 9119 8642; do
+    /opt/hermes/.venv/bin/python -c "import socket, sys; socket.create_connection((\"board-default\", int(sys.argv[1])), timeout=3)" \
+      $port 2>/dev/null && echo reachable || echo unreachable; done' 2>&1 | tr '\n' ' ' | sed 's/ $//')"
+task_title="board page task $$"
+compose exec -T fake-oidc /opt/hermes/.venv/bin/python /tests/board_page_checks.py http://board-default:8080 "$task_title" \
+  > "$TEST_WORK/board-page" 2>&1 || true
+board_check() { sed -n "s|^$1: ||p" "$TEST_WORK/board-page"; }
+for path in /api/env /api/config /api/sessions /api/cron/jobs; do
+  expect "kanban-web refuses $path" "404" "$(board_check "anonymous $path")"
+done
+expect "the chat page loads, but the chat refuses a visitor without a login" "200 | 401 Log in to the board page first." \
+  "$(board_check "anonymous chat page") | $(board_check "anonymous chat")"
+expect "a user the provider logs in reaches the board" "302 / | 200 board-user@example.org | 200" \
+  "$(board_check login) | $(board_check me) | $(board_check board)"
+board_task="$(board_check task)"
+expect "a logged-in user creates a task" "200 " "$(board_check create)"
+board_attachment="$(board_check attachment | cut -d' ' -f2-)"
+expect "an attachment uploaded on the page is stored where the agent can read it" "200 present" \
+  "$(board_check attachment | cut -d' ' -f1) $(compose exec -T agent-default sh -c "test -f '$board_attachment' && echo present || echo missing" 2>&1)"
+expect "the Kanban tab's live updates connect through kanban-web" "connected" "$(board_check "live updates")"
+expect "kanban-web refuses the dashboard's terminal chat" "refused 404" "$(board_check "terminal websocket")"
+expect "kanban-web refuses the rest of the dashboard to a logged-in user (secrets, settings, sessions, files, cron, profiles, hooks, skills, gateway), and Kanban routes it doesn't list (dispatch, reclaim, reassign, terminate, inspect, import, export, switch, orchestration, profiles, home channels)" \
+  "$(printf '404 %.0s' $(seq 1 25) | sed 's/ $//')" "$(board_check refused)"
+expect "kanban-web refuses dot segments and encoded slashes" "400 400 400 400" "$(board_check "refused paths")"
+expect "the board chat answers a logged-in user, with fast through the page's key" "200 fast-model-answered" "$(board_check chat)"
+expect "the board chat takes a long conversation that arrives in pieces" "200" "$(board_check "chat in pieces")"
+expect "a forged client address doesn't reach the dashboard's audit log" "0" \
+  "$(compose exec -T board-default sh -c 'grep -c 203.0.113.99 /opt/data/logs/dashboard-auth.log || true' 2>&1)"
+expect "the board chat refuses slash and shell commands" \
+  "400 Commands (messages starting with / or !) aren't available here. | 400 Commands (messages starting with / or !) aren't available here." \
+  "$(board_check "chat slash command") | $(board_check "chat shell command")"
+expect "logging out ends the board chat too" "401" "$(board_check "after logout chat")"
+case "$board_task" in
+  t_*) ;;
+  *) sed 's/^/    /' "$TEST_WORK/board-page" >&2 ;;
+esac
+
+# Prints the profiles that ran a task, as `hermes kanban runs --json` in service $1 reports them.
+task_run_profiles() {
+  compose exec -T "$1" hermes kanban runs "$2" --json 2>/dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+runs = data.get("runs", []) if isinstance(data, dict) else data
+print(" ".join(sorted({run.get("profile") or "?" for run in runs})))' 2>/dev/null || true
+}
+# Prints fields of a task, as `hermes kanban show --json` in agent-default reports them.
+task_fields() {
+  compose exec -T agent-default hermes kanban show "$1" --json 2>/dev/null | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+task = data.get("task", data)
+print(*(task.get(field) for field in sys.argv[1:]))' "${@:2}" 2>&1
+}
+# The agent shares the board, and it, not the page, runs the task.
+expect "the agent sees the page's task, assigned to it" "$task_title default" "$(task_fields "$board_task" title assignee)"
+compose exec -T agent-default hermes kanban dispatch >/dev/null 2>&1 || true
+board_runs=""
+for _ in $(seq 1 40); do
+  board_runs="$(task_run_profiles agent-default "$board_task")"
+  [ -n "$board_runs" ] && break
+  sleep 3
+done
+expect "the agent's dispatcher ran the page's task as the agent" "default" "$board_runs"
+expect "the task's scratch directory is under /work/kanban, which the workspace can create too" \
+  "/work/kanban/$board_task 1777 700 20000" \
+  "$(task_fields "$board_task" workspace_path) $(compose exec -T agent-default stat -c %a /work/kanban) $(
+    ws 'stat -c "%a %u" /work/kanban' 2>&1)"
+expect "the page sees the agent's run" "default" "$(task_run_profiles board-default "$board_task")"
+
+# Behind an HTTPS proxy on the host, kanban-web passes on X-Forwarded-Proto and the dashboard, which
+# trusts loopback, marks cookies Secure (with the __Host- prefix). Prints whether the login's PKCE
+# cookie was Secure.
+pkce_cookie_script='
+import sys, urllib.error, urllib.request
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+opener = urllib.request.build_opener(NoRedirect, urllib.request.ProxyHandler({}))
+request = urllib.request.Request(sys.argv[1] + "/auth/login?provider=self-hosted",
+                                 headers={"Host": "board-default:8080", "X-Forwarded-Proto": sys.argv[2]})
+try:
+    response = opener.open(request, timeout=30)
+except urllib.error.HTTPError as e:
+    response = e
+cookie = [c for c in response.headers.get_all("Set-Cookie") or [] if c.split("=")[0].endswith("hermes_session_pkce")]
+print("secure" if cookie and "secure" in cookie[0].lower() else f"not secure ({response.status})")'
+expect "board page cookies are Secure behind an HTTPS proxy on the host, not over plain HTTP" "secure not secure (302)" \
+  "$(python3 -c "$pkce_cookie_script" "http://127.0.0.1:$TEST_BOARD_PORT" https 2>&1) $(
+    python3 -c "$pkce_cookie_script" "http://127.0.0.1:$TEST_BOARD_PORT" http 2>&1)"
+
+# The board chat's tools (the API server's): Kanban and the granted read-only MCP servers only.
+mcp="$(compose exec -T board-default hermes mcp test atlassian_read 2>&1 || true)"
+if printf '%s' "$mcp" | grep -q "jira_get_issue"; then
+  pass "board page reaches atlassian_read with its key"
+else
+  fail "board page reaches atlassian_read with its key (output: $(printf '%s' "$mcp" | tail -n 6))"
+fi
+mcp="$(compose exec -T board-default hermes mcp test atlassian_jira_write 2>&1 || true)"
+if printf '%s' "$mcp" | grep -q "jira_add_comment"; then
+  fail "board page has no Jira write server (output: $(printf '%s' "$mcp" | tail -n 6))"
+else
+  pass "board page has no Jira write server"
+fi
+compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes board-default /opt/hermes/.venv/bin/python - \
+  < "$root/tests/board_chat_checks.py" > "$TEST_WORK/board-chat" 2>&1 || true
+chat_check() { sed -n "s|^$1: ||p" "$TEST_WORK/board-chat"; }
+expect "board chat has only the Kanban and granted MCP toolsets" "atlassian_read kanban onyx_search" "$(chat_check toolsets)"
+expect "board chat has no command, file, web, delegation, or memory tools" "none" "$(chat_check forbidden)"
+expect "board chat has the Kanban tools" "True" "$(chat_check kanban)"
+
+# What the page holds and reaches.
+expect "board page config.yaml and SOUL.md are the repository's" \
+  "$(cat "$root/hermes/board.yaml" "$root/hermes/souls/board.md" | shasum -a 256 | cut -d' ' -f1)" \
+  "$(compose exec -T board-default cat /opt/data/config.yaml /opt/data/SOUL.md | shasum -a 256 | cut -d' ' -f1)"
+expect_refused "board page can't write its config.yaml" compose exec -T board-default sh -c 'echo changed >> /opt/data/config.yaml'
+expect_refused "board page can't write its SOUL.md" compose exec -T board-default sh -c 'echo changed >> /opt/data/SOUL.md'
+expect_refused "board page can't write its .env" compose exec -T board-default sh -c 'echo X=1 >> /opt/data/.env'
+expect "board page claims no tasks and runs no dispatcher" "[] false" \
+  "$(compose exec -T board-default sh -c 'echo $(hermes config get kanban.dispatch_profiles) $(hermes config get kanban.dispatch_in_gateway)' 2>&1)"
+expect "kanban-web runs as the Hermes user on a read-only filesystem" "10000 read-only" \
+  "$(compose exec -T kanban-web-default sh -c 'id -u; touch /app/x 2>/dev/null || echo read-only' 2>&1 | tr '\n' ' ' | sed 's/ $//')"
+board_markers="$(printf '%s\n' "$reader_key" "$default_workspace_key" xoxb-test xapp-test "$secrets")"
+expect "board page environment and files hold no agent, workspace, LiteLLM, master, or Postgres secrets (checked, leaked)" \
+  "$(printf '%s\n' "$board_markers" | wc -l | tr -d ' ') 0" \
+  "$(printf '%s\n' "$board_markers" | compose exec -T board-default sh -c '
+    env > /tmp/board-env; checked=0; leaked=0
+    while read -r s; do
+      checked=$((checked + 1))
+      if grep -rqF -- "$s" /tmp/board-env /opt/data; then leaked=$((leaked + 1)); fi
+    done
+    rm /tmp/board-env; echo "$checked $leaked"' || true)"
+expect "board page reaches LiteLLM, but not Postgres, the workspace, github-token, or mcp-atlassian" \
+  "reachable unreachable unreachable unreachable unreachable" \
+  "$(compose exec -T board-default sh -c 'for target in litellm:4000 postgres:5432 workspace-default:2222 github-token:8080 mcp-atlassian:9000; do
+    python3 -c "import socket, sys; h, p = sys.argv[1].split(\":\"); socket.create_connection((h, int(p)), timeout=3)" \
+      $target 2>/dev/null && echo reachable || echo unreachable; done' 2>&1 | tr '\n' ' ' | sed 's/ $//')"
+expect "the board page key gets no GitHub token" "401" "$(token_request "$board_key_default" github_read)"
+# Even code running in the page's container gets no more than its key allows.
+expect "code in the board page container, with its key, gets fast and no other model" "200 403 403 403" \
+  "$(compose exec -T -u "${HERMES_UID:-10000}" board-default python3 -c '
+import json, urllib.error, urllib.request
+key = next(l.split("=", 1)[1].strip() for l in open("/opt/data/.env") if l.startswith("LITELLM_API_KEY="))
+statuses = []
+for model in ("fast", "auto", "balanced", "strong"):
+    body = json.dumps({"model": model, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    request = urllib.request.Request("http://litellm:4000/v1/chat/completions", data=body,
+                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    try:
+        statuses.append(urllib.request.urlopen(request, timeout=30).status)
+    except urllib.error.HTTPError as e:
+        statuses.append(e.code)
+print(*statuses)' 2>&1)"
+compose stop kanban-web-default board-default fake-oidc >/dev/null
+
+echo "== 11. Workspaces"
 # The github-review plugin is in every agent's image; only the reviewer's config enables it.
 expect "agent-default has the github-review plugin in its image, but doesn't load it" "present absent" \
   "$(compose exec -T agent-default sh -c 'test -f /opt/hermes/plugins/github-review/__init__.py && echo present') $(
@@ -1029,7 +1380,7 @@ expect "purge removes all of a run agent's data and its workspace configuration"
   "$(admin_sh 'for p in /agents/default /workspaces/default; do test -e $p && echo present || echo absent; done' |
     tr '\n' ' ' | sed 's/ $//')"
 
-echo "== 11. Reviewer"
+echo "== 12. Reviewer"
 expect_ok "agent add reviewer (github_read, github_review)" admin agent add reviewer --github github_read,github_review
 reviewer_secret="$(admin agent webhook reviewer --yes | grep -E -x '[0-9a-f]{64}' || true)"
 expect "reviewer's .env holds only its key, the workspace host, and the webhook secret" \

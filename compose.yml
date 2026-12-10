@@ -6,6 +6,7 @@
 #   - GitHub App private keys: github-token only; agents get short-lived tokens for granted levels
 #   - each agent: only its own LiteLLM virtual key and Slack tokens
 #   - workspaces, where agents run everything (including untrusted PR builds): no agent secrets
+#   - each agent's board page: only its own LiteLLM key (`fast` and read-only MCP servers only)
 #   - Onyx's internal secrets: Onyx and its datastores only; its admin login and sources'
 #     credentials: admin only; its search token: litellm only
 #
@@ -25,6 +26,10 @@
 #   onyx-egress - onyx-api and onyx-background's internet access, to fetch indexed sources.
 #   onyx-ui     - onyx-web <-> onyx-api only. Not internal, since an internal network can't publish
 #                 onyx-web's host port.
+#   boards      - board pages <-> litellm only. Internal.
+#   boards-egress - board pages' host ports and their OIDC provider (e.g. Keycloak). Not internal.
+#                 A board page's dashboard and API server listen on its own loopback only, behind
+#                 its kanban-web-<name> proxy, so nothing on these networks reaches them.
 
 name: hermes
 
@@ -68,16 +73,20 @@ x-onyx-backend: &onyx-backend
     FILE_STORE_BACKEND: postgres
     DISABLE_TELEMETRY: "true"
 
-x-hermes-agent: &hermes-agent
+# The Hermes image, for agents and their board pages.
+x-hermes-image: &hermes-image
   # Before changing the Hermes version, run tests/run.sh and follow the side-task checklist in
-  # hermes/config.yaml (new Hermes versions can add side tasks that would bypass `fast`).
-  # hermes/image is Hermes plus SSH settings for the workspace. Keep the `image` tag in step with
-  # HERMES_IMAGE so a new version gets a fresh build.
+  # hermes/config.yaml and hermes/board.yaml (new Hermes versions can add side tasks that would
+  # bypass `fast`). hermes/image is Hermes plus SSH settings for the workspace. Keep the `image` tag
+  # in step with HERMES_IMAGE so a new version gets a fresh build.
   build:
     context: ./hermes/image
     args:
       HERMES_IMAGE: nousresearch/hermes-agent:v0.22.5@sha256:9c5561579f3ffdf333401797094ac3a743738d6c25d40f4331c7bf77b694238d
   image: hermes-agent:v0.22.5-local
+
+x-hermes-agent: &hermes-agent
+  <<: *hermes-image
   restart: unless-stopped
   logging: *logging
   # Starts as root only to set up the agent's home, then drops to the Hermes user. no-new-privileges
@@ -92,6 +101,58 @@ x-hermes-agent: &hermes-agent
     HERMES_GID: ${HERMES_GID:-10000}
     # Hermes' file tools only write under this path; they run in the workspace, hence its /work.
     HERMES_WRITE_SAFE_ROOT: /work
+    # Kanban tasks' scratch directories. A task's commands run in its directory over SSH, so it must
+    # be a path the workspace can create too (see SOUL.md), unlike the default in the agent's home.
+    HERMES_KANBAN_WORKSPACES_ROOT: /work/kanban
+
+# Each agent's board page: Hermes' web dashboard and API server (hermes/board.yaml), behind its own
+# proxy, kanban-web-<name> (board-web/board_web.py), which shares its network namespace. Both listen
+# on 127.0.0.1 only, so every request goes through the proxy, which passes on only logging in and
+# out, the Kanban tab, and a chat page whose messages go to the API server's chat completions (no
+# shell or slash commands). The OIDC provider (e.g. Keycloak) decides who may log in. The page
+# shares only the agent's boards (<agent home>/kanban-shared) and holds only its own LiteLLM key
+# (`fast` and read-only MCP servers), from `bin/admin agent board <name>`. Its gateway serves no
+# messaging platform and runs no Kanban dispatcher: only the agent runs tasks. Optional: add an
+# agent's page with `bin/admin agent compose <name> --board` (see README.md, "Board page setup"),
+# which also moves the agent's boards to <agent home>/kanban-shared (HERMES_KANBAN_HOME); the agent
+# works without one.
+x-hermes-board: &hermes-board
+  <<: *hermes-image
+  restart: unless-stopped
+  logging: *logging
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, KILL, SETGID, SETUID]
+  # The gateway runs the API server; HERMES_DASHBOARD has the image also run the dashboard.
+  command: ["gateway", "run"]
+  networks: [boards, boards-egress]
+  depends_on:
+    litellm:
+      condition: service_healthy
+  environment: &board-environment
+    HERMES_UID: ${HERMES_UID:-10000}
+    HERMES_GID: ${HERMES_GID:-10000}
+    HERMES_DASHBOARD: "1"
+    HERMES_DASHBOARD_HOST: 127.0.0.1
+    HERMES_DASHBOARD_PORT: "9119"
+    API_SERVER_ENABLED: "true"
+    API_SERVER_HOST: 127.0.0.1
+    # The same path as in the agent, since Kanban stores absolute paths (e.g. attachments').
+    HERMES_KANBAN_HOME: /opt/data/kanban-shared
+    # The OIDC provider, from ./.env (see README.md). Without an issuer the dashboard won't start.
+    HERMES_DASHBOARD_OIDC_ISSUER: ${BOARD_OIDC_ISSUER:-}
+    HERMES_DASHBOARD_OIDC_CLIENT_ID: ${BOARD_OIDC_CLIENT_ID:-hermes-board}
+
+# A board page's proxy: Python from the Hermes image, as the Hermes user, on a read-only filesystem.
+x-kanban-web: &kanban-web
+  <<: *hermes-image
+  restart: unless-stopped
+  logging: *logging
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  read_only: true
+  user: "${HERMES_UID:-10000}:${HERMES_GID:-10000}"
+  entrypoint: ["/opt/hermes/.venv/bin/python", "/app/board_web.py"]
 
 # Each agent's workspace, where all its commands run (see workspace/supervisor.py). Its only secret
 # is a LiteLLM key that can get GitHub tokens for the agent's granted levels.
@@ -161,7 +222,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     command: ["--config", "/app/config.yaml", "--port", "4000"]
-    networks: [agents, litellm-db, admin, atlassian, onyx]
+    networks: [agents, litellm-db, admin, atlassian, onyx, boards]
     env_file: [secrets/litellm.env, secrets/master.env]
     volumes:
       - ./litellm/config.yaml:/app/config.yaml:ro
@@ -393,20 +454,28 @@ services:
     volumes:
       - agents-data:/agents
       - workspace-config:/workspaces
+      - board-homes:/boards
       - ./github-token/levels.json:/templates/github-levels.json:ro
     depends_on:
       litellm:
         condition: service_healthy
 
-  # Two services per agent:
+  # Two services per agent, and two more if it has a board page (optional; none here by default):
   #   agent-<name>      its own agents-data subdirectory, SOUL.md (identity prompt), and the shared
   #                     hermes/config.yaml
   #   workspace-<name>  its own workspace-config subdirectory and the shared caches
+  #   board-<name>      its board page: its own board-homes subdirectory, the agent's kanban-shared
+  #                     directory, and the shared hermes/board.yaml and hermes/souls/board.md
+  #   kanban-web-<name> the board page's proxy, in its network namespace: board-web/ and the API
+  #                     server's key (its board-homes subdirectory's web/)
   # SOUL.md, config.yaml, and .env are read-only so the agent can't rewrite its instructions, where
   # its requests go, or its key. admin writes .env through the whole volume; changes apply on agent
   # restart. Restarting a workspace restarts its agent, so it forgets directories the reset removed.
-  # To add an agent: append `bin/admin agent compose <name>` output here, write hermes/souls/<name>.md,
-  # then run `bin/admin agent add <name>` (required before the agent can start).
+  # To add an agent: append `bin/admin agent compose <name>` output here, write
+  # hermes/souls/<name>.md, then run `bin/admin agent add <name>` (required before the agent can
+  # start). To give an agent a board page, run `bin/admin agent board <name>`, then put `bin/admin
+  # agent compose <name> --board` output here in place of its agent block (see README.md). The agent
+  # doesn't need a board page.
   agent-default:
     <<: *hermes-agent
     depends_on:
@@ -531,6 +600,11 @@ networks:
     driver_opts: {com.docker.network.bridge.name: hm-onyx-egress}
   onyx-ui:
     driver_opts: {com.docker.network.bridge.name: hm-onyx-ui}
+  boards:
+    internal: true
+    driver_opts: {com.docker.network.bridge.name: hm-boards}
+  boards-egress:
+    driver_opts: {com.docker.network.bridge.name: hm-boards-egr}
 
 volumes:
   postgres-data: {}
@@ -543,5 +617,10 @@ volumes:
   # Per agent: its workspace's SSH keys and LiteLLM key, written by admin. Each workspace mounts
   # only its own; agents mount none of it.
   workspace-config: {}
-  # Per agent: its Hermes home, including .env. Only admin mounts the whole volume.
+  # Per agent: its Hermes home, including .env. Only admin mounts the whole volume. An agent's board
+  # page, if it has one, also mounts its kanban-shared subdirectory (the agent's boards).
   agents-data: {}
+  # Per agent: its board page's Hermes home (chat sessions, logs), .env (its LiteLLM and API server
+  # keys), and web/ (the API server key, for kanban-web), written by admin. Only admin mounts the
+  # whole volume.
+  board-homes: {}
