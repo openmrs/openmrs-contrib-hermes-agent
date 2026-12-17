@@ -875,8 +875,8 @@ token_request() {
 expect_ok "agent edit writer github_test_write, github_review" admin agent edit writer --github github_test_write,github_review
 expect "a workspace key is refused an agent-only level (403)" "403" "$(token_request "$(workspace_key writer)" github_review)"
 expect "an agent key gets an agent-only level" "200" "$(token_request "$writer_key" github_review)"
-expect "github_review token: pull_requests write, metadata read, the three repositories" "1" \
-  "$(log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=["openmrs-esm-patient-chart","openmrs-esm-patient-management","openmrs-core"]')"
+expect "github_review token: pull_requests write, metadata read, all the installation's repositories" "1" \
+  "$(log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=null')"
 expect "a granted write level gets a token" "200" "$(token_request "$writer_key" github_test_write)"
 expect "write token: write permissions, limited to the level's repositories" "1" \
   "$(log_count_fixed fake-github 'permissions={"contents":"write","metadata":"read","pull_requests":"write"} repositories=["openmrs-test-repo"]')"
@@ -903,7 +903,7 @@ done
 expect "github_pr and github_review tokens are separate, each minted with its own permissions" "different 1 1" \
   "$([ -n "$pr_token" ] && [ "$pr_token" != "$(token_text "$writer_key" github_review)" ] && echo different || echo same) $(
     log_count_fixed fake-github 'permissions={"contents":"write","metadata":"read","pull_requests":"write"} repositories=null') $(
-    log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=["openmrs-esm-patient-chart","openmrs-esm-patient-management","openmrs-core"]')"
+    log_count_fixed fake-github 'permissions={"metadata":"read","pull_requests":"write"} repositories=null')"
 expect_ok "agent edit writer drops github_pr again" admin agent edit writer --github github_test_write,github_review
 # A line of the PEM and a stretch of its base64 form, from the middle where they're unique to
 # this key.
