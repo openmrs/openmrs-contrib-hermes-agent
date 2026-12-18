@@ -358,26 +358,36 @@ Then, in plain words, at most 40 lines:
 **What it changes**
 <up to 3 lines, plain words, no identifiers>
 
-**How to test it**
-1. <steps on dev3 or locally, with the exact screen and data>
+<details><summary><b>How to test it</b></summary>
 
-**What I checked**
+1. <steps on dev3 or locally, with the exact screen and data>
+</details>
+
+<details><summary><b>What I checked</b></summary>
+
 | Check | Result | Refs |
 | --- | --- | --- |
 <one row each: lint, type check, tests run, app run, backend checks, searches; the commit you checked>
+</details>
 
-**Not covered:** <one line: what you did not check and why, including "diff only" when the change was not safe to build>
+<details><summary><b>Not covered</b></summary>
+
+<one line: what you did not check and why, including "diff only" when the change was not safe to build>
 <then one bullet per problem you found that this PR did not introduce: "Not from this PR: <file:line> <what is wrong, one sentence>". Leave out the bullets when there are none.>
+</details>
 
-**Findings at a glance**
+<details><summary><b>Findings at a glance</b></summary>
+
 | # | File:line | Severity | What is wrong | Fix |
 | --- | --- | --- | --- | --- |
+</details>
 ````
 
 - Number findings `<file number>.<finding number>`, with files in the order GitHub's Files changed tab shows them. Order the table by file, never by severity.
 - Severity tags: `blocker`, `non-blocking`, `nit`, `question`, `test gap`.
 - One short plain idea per cell, no code quotes.
-- Omit the findings table when there are no findings, and put the evidence in "What I checked".
+- Omit the findings table and its `<details>` block when there are no findings, and put the evidence in "What I checked".
+- Keep the blank line after each `</summary>`. Without it, GitHub shows the table or list inside as plain text.
 - Name the commit you checked in "What I checked".
 - Use inline comments for detailed remarks; the table is an index.
 - Keep language free of jargon
