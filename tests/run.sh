@@ -1063,6 +1063,13 @@ from hermes_cli.plugins import discover_plugins
 from model_tools import handle_function_call
 discover_plugins()
 print(json.loads(handle_function_call("skill_view", {"name": "github-review:pr-review"}, task_id="skills-check")).get("skill_dir"))' 2>/dev/null)"
+expect "reviewer's o3-test-data skill is the github-review plugin's, in the image" \
+  "/opt/hermes/plugins/github-review/skills/o3-test-data" \
+  "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python -c 'import json
+from hermes_cli.plugins import discover_plugins
+from model_tools import handle_function_call
+discover_plugins()
+print(json.loads(handle_function_call("skill_view", {"name": "github-review:o3-test-data"}, task_id="skills-check")).get("skill_dir"))' 2>/dev/null)"
 skill_hash="$(shasum -a 256 < "$root/hermes/image/plugins/github-review/skills/pr-review/SKILL.md" | cut -d' ' -f1)"
 plugin_hash="$(shasum -a 256 < "$root/hermes/image/plugins/github-review/__init__.py" | cut -d' ' -f1)"
 expect "reviewer's image has the repository's github-review plugin and its pr-review skill" "$skill_hash $plugin_hash" \

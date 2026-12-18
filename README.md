@@ -127,7 +127,9 @@ if the diff looks safe, posts one COMMENT review, and marks the task done.
 
 - **Config and tools.** `hermes/reviewer/config.yaml` (read-only) turns off tool search, background
   review, and all MCP servers, and configures the Kanban dispatcher. The plugin and its `pr-review`
-  skill are in the Hermes image, owned by root; only the reviewer's config enables them. A review
+  and `o3-test-data` skills are in the Hermes image, owned by root; only the reviewer's config
+  enables them. `o3-test-data` tells a review how to create the users, patients, and settings a
+  scenario needs on dev3, and how to void, retire, or restore them afterwards. A review
   has the terminal, file, memory, and skill tools, `post_pr_review`, and the Kanban tools that show,
   finish, or heartbeat its own task.
 - **Learning.** Reviews save memories and skills themselves (background review can't: each review

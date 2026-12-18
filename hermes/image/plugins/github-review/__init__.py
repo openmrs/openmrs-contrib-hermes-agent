@@ -455,6 +455,7 @@ SCHEMA = {
 
 def register(ctx):
     ctx.register_skill("pr-review", Path(__file__).parent / "skills" / "pr-review" / "SKILL.md")
+    ctx.register_skill("o3-test-data", Path(__file__).parent / "skills" / "o3-test-data" / "SKILL.md")
     ctx.register_tool(name="post_pr_review", toolset="github_review", schema=SCHEMA, handler=post_pr_review)
     ctx.register_hook("pre_gateway_dispatch", queue_review)
     ctx.register_hook("pre_tool_call", guard_tool_call)
