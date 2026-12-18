@@ -23,6 +23,11 @@ idempotency key, never from its parameters, and always posts with event COMMENT.
 task this plugin made (created_by CREATED_BY). pre_tool_call keeps a worker to its own task: of the
 Kanban tools, only those that show, finish, or heartbeat it (KANBAN_ALLOWED).
 
+A review the model marks unsafe (it decided not to run the pull request's code) carries its reason
+at the end of the body, and after GitHub creates the review the plugin adds the UNSAFE_LABEL label
+to the pull request, creating the label in the repository first if it is missing. The model can't
+add labels any other way.
+
 A worker can run again after it posted (a crash before kanban_complete, a stale claim), so each
 post first creates a marker file for its key (POSTED_DIR), exclusively: a second post for the same
 commit is refused, in any process. The marker is removed only when GitHub certainly didn't create
@@ -70,6 +75,10 @@ TOKEN_URL = "http://github-token:8080/token/github_review"
 # the diff"). Any other 422 (a commit no longer in the pull request, say) won't pass on a retry.
 LINE_ERROR = re.compile(r"\bline\b|\bpath\b|part of the diff|could not be resolved", re.IGNORECASE)
 TIMEOUT_SECONDS = 30
+UNSAFE_LABEL = "unsafe"
+UNSAFE_LABEL_COLOR = "b60205"
+UNSAFE_LABEL_DESCRIPTION = "The reviewer bot did not run this pull request's code"
+UNSAFE_REASON_MAX = 500
 # Hermes abandons a hook after 30 seconds; the head check (a token and a GitHub request) fits well
 # inside that.
 HEAD_CHECK_SECONDS = 10
@@ -343,6 +352,14 @@ def post_pr_review(args, **kwargs):
     comments, error = _comments(args.get("comments", []))
     if error:
         return _result(False, error=error)
+    unsafe, reason = args.get("unsafe", False), args.get("unsafe_reason")
+    if not isinstance(unsafe, bool):
+        return _result(False, error="unsafe must be true or false")
+    if unsafe:
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > UNSAFE_REASON_MAX:
+            return _result(False, error=f"unsafe needs unsafe_reason: one sentence, at most {UNSAFE_REASON_MAX} "
+                                        "characters, naming the file and what it does")
+        body = f"{body.rstrip()}\n\n**Not run, unsafe to build:** {reason.strip()}"
     try:
         target = _review_target()
     except Exception as e:  # noqa: BLE001 - an unreadable board refuses rather than posts
@@ -359,14 +376,47 @@ def post_pr_review(args, **kwargs):
     except OSError as e:
         return _result(False, error=f"Can't record the review before posting it: {e}. Nothing was posted. Call "
                                     "kanban_block.")
-    return _post(target, marker, body, comments)
+    return _post(target, marker, body, comments, unsafe)
 
 
 AGAIN = "Nothing was posted. Call post_pr_review again once; if it fails again, call kanban_block."
 BLOCK = "Don't retry; call kanban_block."
 
 
-def _post(target, marker, body, comments):
+def _github(method, url, token, payload):
+    """Sends a JSON request to GitHub's API; returns (status, response JSON or {}). Raises on network
+    errors."""
+    api = os.environ.get("GITHUB_API_URL") or "https://api.github.com"
+    request = urllib.request.Request(
+        f"{api.rstrip('/')}{url}", data=json.dumps(payload).encode(), method=method,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+            return response.status, _json_or_empty(response.read())
+    except urllib.error.HTTPError as e:
+        return e.code, _json_or_empty(e.read())
+
+
+def _add_unsafe_label(target, token):
+    """Adds UNSAFE_LABEL to the pull request, creating it in the repository if it is missing.
+    Returns None, or why it failed."""
+    repo, number, _ = target
+    try:
+        status, _ = _github("POST", f"/repos/{repo}/labels", token, {
+            "name": UNSAFE_LABEL, "color": UNSAFE_LABEL_COLOR, "description": UNSAFE_LABEL_DESCRIPTION})
+        # 422: the label exists already.
+        if status not in (201, 422):
+            return f"creating the label: GitHub answered {status}"
+        status, _ = _github("POST", f"/repos/{repo}/issues/{number}/labels", token, {"labels": [UNSAFE_LABEL]})
+    except Exception as e:  # noqa: BLE001 - the review is posted; the label is reported, not retried
+        return f"adding the label: {type(e).__name__}"
+    if not 200 <= status < 300:
+        return f"adding the label: GitHub answered {status}"
+    return None
+
+
+def _post(target, marker, body, comments, unsafe=False):
     """Gets a token and POSTs the review. Removes the marker only when GitHub certainly made no
     review. Every outcome is logged, so the operators see lost and refused reviews."""
     key = "{}#{}@{}".format(*target)
@@ -411,6 +461,14 @@ def _post(target, marker, body, comments):
     if not 200 <= status < 300:
         return refused(f"GitHub answered {status}: {response.get('message', '')}. {AGAIN}")
     logger.info("github-review: %s posted: %s", key, response.get("html_url"))
+    if unsafe:
+        label_error = _add_unsafe_label(target, token)
+        if label_error:
+            logger.warning("github-review: %s posted, but no %s label: %s", key, UNSAFE_LABEL, label_error)
+            return _result(True, url=response.get("html_url"),
+                           warning=f"The review is posted, but the {UNSAFE_LABEL} label is not: {label_error}. Don't "
+                                   "retry; say so in kanban_complete.")
+        logger.info("github-review: %s labelled %s", key, UNSAFE_LABEL)
     return _result(True, url=response.get("html_url"))
 
 
@@ -447,6 +505,12 @@ SCHEMA = {
                     "required": ["path", "line", "body"],
                 },
             },
+            "unsafe": {"type": "boolean",
+                       "description": "True when you decided the pull request is unsafe to build and did not run its "
+                                      "code. The plugin then adds the 'unsafe' label to the pull request."},
+            "unsafe_reason": {"type": "string",
+                              "description": "Required when unsafe is true: one public sentence naming the file and "
+                                             "what it does, e.g. 'The test setup file starts a shell.'"},
         },
         "required": ["body", "comments"],
     },

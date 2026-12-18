@@ -90,7 +90,7 @@ Throughout the review process, you can and should leverage subagents to do the d
 
 8. Check for staleness, then post.
     - Compare the head now (`gh pr view <n> -R <repo> --json headRefOid`) with the commit you reviewed. If it moved, diff `<reviewed>..<new head>` and drop every finding whose code the new commits changed or fixed. Keep the comments anchored to the reviewed commit; `post_pr_review` posts for that commit.
-    - Call `post_pr_review` once, with the body and every inline comment: `[{path, line, side?, start_line?, body}]`. `side` is `RIGHT` (the default, the new version) or `LEFT` (a removed line).
+    - Call `post_pr_review` once, with the body and every inline comment: `[{path, line, side?, start_line?, body}]`. When step 1 found the change unsafe to build, also set `unsafe` to true and `unsafe_reason` to the one-sentence reason (see the SOUL). `side` is `RIGHT` (the default, the new version) or `LEFT` (a removed line).
     - If GitHub refuses the review with a 422 about a line ("Line could not be resolved"), one comment's line is not in the diff. Move that comment to the nearest changed line in the same file, name the target line in its text, and call `post_pr_review` again. After any other failure, do what the error says.
     - Done when `post_pr_review` returns the review URL, or its error says to call `kanban_complete` or `kanban_block`.
 

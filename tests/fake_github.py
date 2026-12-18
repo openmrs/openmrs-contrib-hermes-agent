@@ -11,6 +11,13 @@ gets GitHub's 422 for a line outside the diff; pull request 30 gets a 422 about 
 request 15 gets a 500 and pull request 16 a 200 whose body isn't JSON, both after the review is
 logged, as if GitHub had created it.
 
+A review whose body ends with the plugin's unsafe reason also logs a "review-unsafe" line.
+
+Labels: creating a label (POST /repos/<repo>/labels) logs a "label-create" line and answers 201 the
+first time a repository gets that name, then GitHub's 422 for an existing label. Adding labels to a
+pull request (POST /repos/<repo>/issues/<n>/labels) logs a "label" line and answers 200; pull
+request 21 gets a 403.
+
 Pull request reads (GET /repos/<repo>/pulls/<n>): logs a "pull" line, and answers with the pull
 request's state and head commit as tests/run.sh and its scripts set them (POST /test/pulls with
 {"<repo>#<n>": {"state": ..., "sha": ...}}); 404 for any other.
@@ -59,6 +66,11 @@ def jwt_ok(token):
 
 REVIEW_PATH = re.compile(r"^/repos/([^/]+/[^/]+)/pulls/([0-9]+)/reviews$")
 PULL_PATH = re.compile(r"^/repos/([^/]+/[^/]+)/pulls/([0-9]+)$")
+LABEL_CREATE_PATH = re.compile(r"^/repos/([^/]+/[^/]+)/labels$")
+LABEL_ADD_PATH = re.compile(r"^/repos/([^/]+/[^/]+)/issues/([0-9]+)/labels$")
+UNSAFE_MARK = "**Not run, unsafe to build:**"
+# (repo, label name) pairs created so far.
+labels = set()
 # "<repo>#<n>" -> {"state": ..., "sha": ...}, set by the tests.
 pulls = {}
 LINE_NOT_IN_DIFF = "Unprocessable Entity: pull_request_review_thread.line must be part of the diff"
@@ -78,6 +90,8 @@ class Handler(BaseHTTPRequestHandler):
         token = auth.split(" ", 1)[1] if " " in auth else ""
         print(f"review repo={repo} pr={pr} commit={body.get('commit_id')} event={body.get('event')} "
               f"comments={len(comments)} token={token}", flush=True)
+        if UNSAFE_MARK in (body.get("body") or ""):
+            print(f"review-unsafe repo={repo} pr={pr}", flush=True)
         if any(c.get("path") == "not-in-diff.txt" for c in comments):
             self.send_json(422, {"message": LINE_NOT_IN_DIFF, "status": "422"})
             return
@@ -113,6 +127,24 @@ class Handler(BaseHTTPRequestHandler):
         review = REVIEW_PATH.match(self.path)
         if review:
             self.review(review.group(1), review.group(2), body, auth)
+            return
+        create = LABEL_CREATE_PATH.match(self.path)
+        if create:
+            key = (create.group(1), body.get("name"))
+            print(f"label-create repo={key[0]} name={key[1]} color={body.get('color')}", flush=True)
+            if key in labels:
+                self.send_json(422, {"message": "Validation Failed", "errors": [{"code": "already_exists"}]})
+            else:
+                labels.add(key)
+                self.send_json(201, {"name": key[1]})
+            return
+        add = LABEL_ADD_PATH.match(self.path)
+        if add:
+            print(f"label repo={add.group(1)} pr={add.group(2)} labels={','.join(body.get('labels') or [])}", flush=True)
+            if add.group(2) == "21":
+                self.send_json(403, {"message": "Resource not accessible by integration"})
+            else:
+                self.send_json(200, [{"name": n} for n in body.get("labels") or []])
             return
         signed = auth.startswith("Bearer ") and jwt_ok(auth[len("Bearer "):])
         path_ok = self.path == f"/app/installations/{INSTALLATION_ID}/access_tokens"

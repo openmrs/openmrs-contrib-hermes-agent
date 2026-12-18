@@ -1086,7 +1086,7 @@ expect "reviewer is still running, with its webhook listener, after sync_back" "
   "$(compose ps --format '{{.State}}' agent-reviewer) $(compose exec -T agent-reviewer python3 -c \
     'import socket; socket.create_connection(("127.0.0.1", 8644), timeout=3); print("listening")' 2>/dev/null)"
 expect "the plugin's hooks and post_pr_review: tasks from webhook events, one review per commit, a worker's tools" \
-  "q1=skipped q1-task=ready:default:github-review:github-review:pr-review:2:7200:True q2=skipped:1 q3=skipped:a-archived,b-ready q8=skipped:a-archived,b-ready q9=skipped:b-ready q10=skipped:0 q11=skipped:0 q12=skipped:a-archived,b-ready q4=skipped:0 q5=skipped:0 q6=passed q7=passed q-other=0 a=posted b=refused b2=refused c=refused d=refused f1=github-422 f2=posted g1=github-422-final g2=refused h1=unknown h2=refused h3=posted h4=refused i1=unsent i2=posted k=posted,refused j-create=blocked j-unblock=blocked j-complete=allowed j-dir-before=absent j-pwd=/work/kanban/<task> j-write=/work/kanban/<task>/j.txt j-dir=present j-bad-dir=blocked j-other=allowed" \
+  "q1=skipped q1-task=ready:default:github-review:github-review:pr-review:2:7200:True q2=skipped:1 q3=skipped:a-archived,b-ready q8=skipped:a-archived,b-ready q9=skipped:b-ready q10=skipped:0 q11=skipped:0 q12=skipped:a-archived,b-ready q4=skipped:0 q5=skipped:0 q6=passed q7=passed q-other=0 a=posted b=refused b2=refused c=refused d=refused f1=github-422 f2=posted g1=github-422-final g2=refused h1=unknown h2=refused h3=posted h4=refused i1=unsent i2=posted k=posted,refused l1=posted l2=refused l3=refused l4=posted-nolabel l5=posted j-create=blocked j-unblock=blocked j-complete=allowed j-dir-before=absent j-pwd=/work/kanban/<task> j-write=/work/kanban/<task>/j.txt j-dir=present j-bad-dir=blocked j-other=allowed" \
   "$(compose exec -T -u "${HERMES_UID:-10000}" -w /opt/hermes agent-reviewer python - < "$root/tests/hermes_review_tool.py" 2>/dev/null |
     tail -n 1)"
 review_token="$(compose exec -T -e KEY="$(agent_key reviewer)" agent-reviewer sh -c \
@@ -1100,8 +1100,16 @@ expect "review is posted again after GitHub's 422 for a line" "2" \
 expect "GitHub's 500 and a non-JSON answer each reach GitHub once, with no retry" "1 1" \
   "$(log_count_fixed fake-github "review repo=openmrs/openmrs-esm-patient-chart pr=15 ") $(log_count_fixed fake-github "review repo=openmrs/openmrs-esm-patient-chart pr=16 ")"
 expect "two posts at once for one commit reach GitHub once" "1" "$(log_count_fixed fake-github "review repo=openmrs/openmrs-core pr=18 ")"
-expect "refused reviews never reach GitHub" "8" "$(log_count fake-github "^review ")"
-expect "posted reviews, and reviews whose outcome is unknown, are recorded, owned by the Hermes user" "7 ${HERMES_UID:-10000}" \
+expect "refused reviews never reach GitHub" "11" "$(log_count fake-github "^review ")"
+expect "unsafe reviews carry their reason in the body" "3 0" \
+  "$(log_count fake-github "^review-unsafe ") $(log_count_fixed fake-github "review-unsafe repo=openmrs/openmrs-esm-patient-chart pr=22")"
+expect "unsafe reviews: the label is created once, then added to each PR" "3 1 1 1 3" \
+  "$(log_count_fixed fake-github "label-create repo=openmrs/openmrs-esm-patient-chart name=unsafe color=b60205") $(
+    log_count_fixed fake-github "label repo=openmrs/openmrs-esm-patient-chart pr=20 labels=unsafe") $(
+    log_count_fixed fake-github "label repo=openmrs/openmrs-esm-patient-chart pr=21 labels=unsafe") $(
+    log_count_fixed fake-github "label repo=openmrs/openmrs-esm-patient-chart pr=23 labels=unsafe") $(
+    log_count fake-github "^label ")"
+expect "posted reviews, and reviews whose outcome is unknown, are recorded, owned by the Hermes user" "10 ${HERMES_UID:-10000}" \
   "$(compose exec -T agent-reviewer sh -c 'd=/opt/data/github-review/posted; echo $(ls $d | wc -l) $(stat -c %u $d)' 2>&1)"
 
 # The webhook route. The tier models now go to fake-anthropic, which logs what the model gets; in a

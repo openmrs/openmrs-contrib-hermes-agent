@@ -123,7 +123,9 @@ ready for review, or new commits; not drafts or bots) reaches a signed route on 
 has had no event for a configured period of time or if a maximum is hit, the `github-review` plugin 
 turns the newest event into a Kanban task. The Kanban dispatcher runs it as a separate Hermes process
 that checks the PR out in `workspace-reviewer`, builds and tests it (and opens its UI in a browser)
-if the diff looks safe, posts one COMMENT review, and marks the task done.
+if the diff looks safe, posts one COMMENT review, and marks the task done. When the reviewer decides
+a PR is unsafe to run, `post_pr_review` adds its reason to the review and the `unsafe` label to the PR
+(creating the label in the repository the first time).
 
 - **Config and tools.** `hermes/reviewer/config.yaml` (read-only) turns off tool search, background
   review, and all MCP servers, and configures the Kanban dispatcher. The plugin and its `pr-review`

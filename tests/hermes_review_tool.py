@@ -9,7 +9,7 @@ per-worker state afresh. Posts go to tests/fake_github.py, whose log run.sh chec
 summary line, `<case>=<outcome>` for each case: "posted", "refused", "github-422" (GitHub's message
 for a line outside the diff came back), "github-422-final" (a 422 the model must not retry),
 "unsent" (GitHub couldn't be reached), "unknown" (the tool can't tell whether GitHub created the
-review), or a case's own outcome.
+review), "posted-nolabel" (posted, but the unsafe label was refused), or a case's own outcome.
 
 The tool needs the agent's LiteLLM key for github-token and its workspace host, which Hermes reads
 from the profile's secret scope; a bare `compose exec` has no scope, so the scope is loaded here from
@@ -107,7 +107,7 @@ def post(args):
     result = json.loads(handle_function_call("post_pr_review", args, task_id="review-test"))
     error = str(result.get("error"))
     if result.get("success"):
-        return "posted"
+        return "posted-nolabel" if "label is not" in str(result.get("warning")) else "posted"
     if "must be part of the diff" in error:
         return "github-422"
     if "refused the review" in error and "Don't retry" in error:
@@ -216,6 +216,19 @@ for t in threads:
 for t in threads:
     t.join()
 outcomes["k"] = ",".join(sorted(results))
+# (l) An unsafe review: the reason goes in the body and the PR gets the label, created the first
+# time. Without a reason, or with a non-boolean unsafe, nothing is posted. A refused label still
+# leaves the review posted.
+unsafe = dict(review, unsafe=True, unsafe_reason="The test setup file starts a shell.")
+worker(queue(CHART, 20, "8" * 40))
+outcomes["l1"] = post(unsafe)
+worker(queue(CHART, 22, "9" * 40))
+outcomes["l2"] = post(dict(review, unsafe=True))
+outcomes["l3"] = post(dict(review, unsafe="yes", unsafe_reason="x"))
+worker(queue(CHART, 21, "e" * 40))
+outcomes["l4"] = post(unsafe)
+worker(queue(CHART, 23, "f" * 40))
+outcomes["l5"] = post(unsafe)
 
 # (j) A worker can only show or finish its own task; its terminal and file tools run in its own
 # directory, which the first of them creates in the workspace.
